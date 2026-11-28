@@ -19,6 +19,16 @@
 - name: Instalar y configurar k3s server en el gateway
   hosts: gateway
   become: yes
+  pre_tasks:
+    - name: "SEGURO (ADR-021): este play se escribió para rp1 (Raspberry Pi) y aún no se adaptó a pc1"
+      fail:
+        msg: >-
+          El gateway ahora es pc1-node (x86, dos NICs, configurado a mano en la migración).
+          Este play puede pisar su red/firewall/k3s. Revisar el play contra ADR-021 y correr con
+          -e gateway_play_revisado=true solo después de revisarlo.
+      when: not (gateway_play_revisado | default(false) | bool)
+      tags: always
+
   vars:
     k3s_server_install_path: /usr/local/bin/k3s
     k3s_version: "" # Dejar vacío para latest, o especificar ej: "v1.28.5+k3s1"

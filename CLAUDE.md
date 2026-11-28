@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Homelab con 3 Raspberry Pi 5 (arm64) y una PC x86_64. `rp1-master` actúa como gateway/router/k3s control plane. `rp2-node` y `rp3-node` son workers con SSD local. `pc1-node` es un worker x86 (i7-4770, HDD 1 TB, ADR-018) → **cluster multi-arquitectura**.
+Homelab con Raspberry Pi 5 (arm64) y una PC x86_64. **`pc1-node` (x86, i7-4770, HDD 1 TB) es gateway/router + k3s control plane + worker** desde nov 2026 (ADR-021). `rp2-node` y `rp3-node` son workers con SSD local → **cluster multi-arquitectura**. `rp1-master` (Pi) está **retirado**: su `eth0` se dañó (probable descarga eléctrica); su SSD quedó como respaldo.
 
 **Usuario:** Experiencia sólida en Docker, aprendiendo Kubernetes paso a paso. Migra servicios Docker → k3s de forma gradual.
 
@@ -23,7 +23,7 @@ kubectl logs -n <ns> <pod> --tail=50
 kubectl rollout restart deployment/<name> -n <ns>
 kubectl apply -f k8s-apps/<app>/
 
-# SSH a nodos (con Tailscale activo, vía subnet router de rp1)
+# SSH a nodos (con Tailscale activo, vía subnet router de pc1)
 ssh admin@10.0.0.2                            # directo
 ssh -J admin@100.107.98.121 admin@10.0.0.2    # fallback si la ruta no está activa
 
@@ -41,28 +41,27 @@ Internet (CGNAT)
       │
  Modem ISP (192.168.1.x/24)
       │
- enx00e04c683da2  ← WAN, IP dinámica DHCP del ISP (actualmente 192.168.1.89)
+ enx00e04c683da2  ← WAN: adaptador USB Realtek, IP FIJA 192.168.1.89 (netplan)
       │
- rp1-master (10.0.0.1) ← Gateway + k3s control plane
+ pc1-node  (10.0.0.1 + 10.0.0.4) ← Gateway + k3s control plane + worker (ADR-021)
       │
- eth0 LAN 10.0.0.0/24
+ enp2s0 LAN 10.0.0.0/24
       │
  Switch TP-Link (10.0.0.5)
       ├── rp2-node  10.0.0.2  k3s worker, SSD 500GB
-      ├── rp3-node  10.0.0.3  k3s worker, SSD 500GB
-      └── pc1-node  10.0.0.4  k3s worker x86_64, HDD 1TB
+      └── rp3-node  10.0.0.3  k3s worker, SSD 500GB
 
 Tailscale VPN: 100.x.x.x (mesh, bypasses CGNAT)
-  rp1-master Tailscale IP: 100.107.98.121
+  Gateway Tailscale IP: 100.107.98.121  (identidad heredada de rp1; nombre visible pc1-node)
   Mac Tailscale IP:        100.70.50.39
 ```
 
 | Device | IP LAN | MAC | Rol |
 |--------|--------|-----|-----|
-| rp1-master | 10.0.0.1 | 2c:cf:67:a9:b8:51 | Gateway, k3s master |
-| rp2-node | 10.0.0.2 | 2c:cf:67:88:9e:f5 | k3s worker |
-| rp3-node | 10.0.0.3 | 2c:cf:67:a9:b9:13 | k3s worker |
-| pc1-node | 10.0.0.4 | 44:8a:5b:5b:0e:4f | k3s worker x86_64 (`enp2s0`) |
+| pc1-node | 10.0.0.4 + **10.0.0.1** | 44:8a:5b:5b:0e:4f | **Gateway + k3s control plane** + worker x86_64 (`enp2s0`) |
+| rp2-node | 10.0.0.2 | 2c:cf:67:a9:b9:13 | k3s worker |
+| rp3-node | 10.0.0.3 | 2c:cf:67:88:9e:f5 | k3s worker |
+| ~~rp1-master~~ | — | 2c:cf:67:a9:b8:51 | **Retirado** (ADR-021): `eth0` dañado |
 | switch | 10.0.0.5 | ec:75:0c:ff:fc:d6 | TP-Link SG105PE |
 
 **Red de la casa (módem Movistar 192.168.1.0/24, WiFi "casona") — fuera del homelab:**
@@ -70,14 +69,14 @@ Tailscale VPN: 100.x.x.x (mesh, bypasses CGNAT)
 | Device | IP | MAC | Rol |
 |--------|----|-----|-----|
 | Módem Movistar (MitraStar) | 192.168.1.1 | 44:3b:14:fc:15:c0 | Router ISP, DHCP de la casa |
-| rp1 WAN | 192.168.1.89 | 00:e0:4c:68:3d:a2 | `enx00e04c683da2` |
+| Gateway WAN (pc1) | 192.168.1.89 (fija) | 00:e0:4c:68:3d:a2 | Adaptador USB `enx00e04c683da2` (el mismo que usaba rp1) |
 | Cámara Tapo C110 | 192.168.1.162 (reservada en el módem) | 3c:78:95:4c:6b:a4 | WiFi 2.4 "casona", RTSP :554, consumida por go2rtc |
 | Foco WiZ **living** (`ESP25_SHRGB_01`, fw 1.38.0) | 192.168.1.165 (DHCP) | 98:77:d5:23:1f:1e | WiFi "casona", control local UDP :38899 ✅ |
 | Foco WiZ **habitación principal** (`ESP25_SHRGB_01`, fw 1.30.40) | 192.168.1.166 (DHCP) | 98:77:d5:23:3b:66 | WiFi "casona", control local UDP :38899 ✅ |
 
 **Focos WiZ:** control local `{"method":"setPilot","params":{"state":true,"r":255,"g":0,"b":0,"dimming":100}}` por UDP :38899 (`getPilot` para leer). Desde fw ~1.30 requiere en la app WiZ → *Local communication settings* → **Allow local** + la opción **sin** "Only verified controls": con "verified" el foco exige órdenes firmadas (HMAC con clave de la nube) y responde `Invalid params` a todo, aunque `getPilot` siga funcionando. Sin firma = cualquiera en "casona" puede controlarlos. El ajuste llega a cada foco desde la nube (puede tardar o requerir cortar la luz: así se aplicó al de la habitación). Apagado en el **interruptor de pared** = sin red, ni la app ni el homelab lo controlan.
 
-Los pods alcanzan 192.168.1.x vía el MASQUERADE de rp1. Para ver equipos WiFi de la casa, escanear desde rp1 (cableado) — desde la Mac por WiFi se pierden dispositivos 2.4 GHz en ahorro de energía.
+Los pods alcanzan 192.168.1.x vía el MASQUERADE del gateway (pc1). Para ver equipos WiFi de la casa, escanear desde pc1 (cableado) — desde la Mac por WiFi se pierden dispositivos 2.4 GHz en ahorro de energía.
 
 | Red | Rango | Uso |
 |-----|-------|-----|
@@ -87,46 +86,46 @@ Los pods alcanzan 192.168.1.x vía el MASQUERADE de rp1. Para ver equipos WiFi d
 | Pods | 10.42.0.0/16 | Flannel |
 | Services | 10.43.0.0/16 | ClusterIPs |
 
-**IP WAN de rp1 es dinámica.** Verificar antes de conectar:
-```bash
-tailscale status | grep rp1-master   # via Tailscale (preferido)
-ssh admin@10.0.0.1 "ip addr show enx00e04c683da2 | grep inet"
-```
+**IP WAN del gateway: `192.168.1.89` fija** en netplan (antes DHCP en rp1). El módem tiene esa IP asociada a la MAC del adaptador. Si se cambia de adaptador o de IP, mandar ARP gratuito (`arping -U -I <wan> -s <ip> <ip>`): el módem y la Mac quedan con la MAC vieja en caché y el tráfico se pierde.
 
 ---
 
 ## Configuraciones críticas
 
-### k3s: flannel-iface (OBLIGATORIO en master)
+### k3s server en pc1 (ADR-021)
 
-`/etc/rancher/k3s/config.yaml` en rp1-master:
+`/etc/rancher/k3s/config.yaml` en pc1-node (configurado a mano en la migración, **no** con `k3s.yml`):
 ```yaml
-flannel-iface: eth0
+node-ip: 10.0.0.4            # nombre de nodo pc1-node: Frigate y su PV están fijados a él
+flannel-iface: enp2s0        # OBLIGATORIO: con WAN + LAN, sin esto Flannel puede elegir la WAN
+write-kubeconfig-mode: "0644"
+disable: [servicelb]
+tls-san: [10.0.0.1, 10.0.0.4, 192.168.1.89, 100.107.98.121]
 ```
-rp1 tiene múltiples interfaces. Sin esto, Flannel elige la IP WAN y los pods entre nodos no se comunican.
+Los agentes usan `K3S_URL=https://10.0.0.1:6443` (IP heredada de rp1). SQLite en `/var/lib/rancher/k3s/server/db/state.db` (+ `-wal`/`-shm`: copiar los tres juntos y con k3s detenido).
 
 ### dnsmasq: interfaces
 
 dnsmasq escucha en **tres interfaces** — si falta alguna, el DNS falla para ese cliente:
 
 ```ini
-interface=eth0           # LAN — DHCP + DNS
-interface=enx00e04c683da2  # WAN — solo DNS
+interface=enp2s0         # LAN — DHCP + DNS
+interface=enx00e04c683da2  # WAN — solo DNS (la casa resuelve *.k8s.homelab.local)
 interface=tailscale0     # Tailscale — solo DNS (Mac y otros clientes VPN)
 no-dhcp-interface=enx00e04c683da2
 no-dhcp-interface=tailscale0
 ```
 
-Template: `homelab-ansible/roles/dnsmasq/templates/dnsmasq.conf.j2`
+En pc1: `/etc/dnsmasq.conf` (escrito a mano en la migración; DHCP solo con `dhcp-range=enp2s0,...`). Template Ansible: `homelab-ansible/roles/dnsmasq/templates/dnsmasq.conf.j2` (vars `dnsmasq_interface`/`dnsmasq_wan_interface` en el inventario).
 
 ### DNS desde Mac (Tailscale)
 
-Los archivos `/etc/resolver/` deben apuntar a la IP Tailscale de rp1, no a 10.0.0.1:
+Los archivos `/etc/resolver/` deben apuntar a la IP Tailscale del gateway (pc1, heredada de rp1), no a 10.0.0.1:
 ```
 /etc/resolver/homelab.local      → nameserver 100.107.98.121
 /etc/resolver/k8s.homelab.local  → nameserver 100.107.98.121
 ```
-Si la IP Tailscale cambia (reinstalación): `tailscale status | grep rp1-master` y actualizar ambos archivos.
+Si la IP Tailscale cambia (reinstalación): `tailscale status | grep 100.107.98.121` / el nodo `pc1-node`, y actualizar ambos archivos.
 
 ### Firewall: UFW + k3s no usar netfilter-persistent
 
@@ -145,7 +144,7 @@ ansible-playbook playbooks/firewall.yml --limit gateway --tags nat
 
 ### IPs estáticas en nodos (netplan)
 
-rp2 y rp3 usan IP estática via netplan — **no dependen de DHCP**. Un bug en rp1 enruta los DHCP broadcasts a la interfaz WAN (ADR-015).
+rp2 y rp3 usan IP estática via netplan — **no dependen de DHCP** (ADR-015). **Sin batería de RTC** arrancan con la fecha del último apagado: si es muy vieja, chrony con NTS no valida TLS y k3s falla con errores de certificado → `sudo date -s @$(date +%s)` desde la Mac y reiniciar chrony + k3s-agent.
 
 `/etc/netplan/01-network.yaml` en cada nodo:
 ```yaml
@@ -166,13 +165,13 @@ network:
 ## Flujo de tráfico k8s
 
 ```
-Cliente → DNS → *.k8s.homelab.local → 192.168.1.89 (WAN rp1)
+Cliente → DNS → *.k8s.homelab.local → 192.168.1.89 (WAN del gateway)
        → DNAT :80/:443 → 10.0.0.50 (MetalLB)
        → Traefik k3s → Ingress → Service → Pod
 ```
 
 - `*.homelab.local` → 10.0.0.1 (Traefik Docker, servicios legacy)
-- `*.k8s.homelab.local` → IP WAN rp1 → DNAT → MetalLB 10.0.0.50
+- `*.k8s.homelab.local` → IP WAN del gateway → DNAT → MetalLB 10.0.0.50
 
 ⚠️ **El DNAT solo aplica a tráfico que entra por la WAN** (`-i enx00e04c683da2`). Consecuencias:
 - Todo Ingress es visible para **cualquiera en el WiFi "casona"** (invitados incluidos). No exponer por Ingress apps sin login.
@@ -180,7 +179,7 @@ Cliente → DNS → *.k8s.homelab.local → 192.168.1.89 (WAN rp1)
 
 ### Dos formas de exponer un servicio
 
-| | Ingress (Traefik) | **Tailscale Services** en rp1 (ADR-017) |
+| | Ingress (Traefik) | **Tailscale Services** en el gateway (ADR-017) |
 |---|---|---|
 | URL | `http://miapp.k8s.homelab.local` | `https://<nombre>.tailb0ca85.ts.net` (sin puerto) |
 | Quién accede | Cualquiera en "casona" | Solo dispositivos del tailnet |
@@ -191,13 +190,13 @@ Cliente → DNS → *.k8s.homelab.local → 192.168.1.89 (WAN rp1)
 **Ingress:** `Service` (ClusterIP) + `Ingress` con host `miapp.k8s.homelab.local`. DNS ya resuelve.
 
 **Tailscale Service** (cada uno recibe su propia IP virtual del tailnet y su nombre):
-1. Fijar `spec.clusterIP` en el Service de k8s (rp1 no resuelve el DNS del cluster)
+1. Fijar `spec.clusterIP` en el Service de k8s (el host de Tailscale no resuelve el DNS del cluster)
 2. Admin Tailscale → **Services → Define a Service**: nombre + endpoint `tcp:443`
 3. Política (Access controls): agregar `svc:<nombre>` al grant de `autogroup:member` (ip `443`) y a `autoApprovers.services` → `["tag:homelab"]`
 4. Agregar `{name, target}` a `tailscale_services` en `homelab-ansible/playbooks/tailscale.yml` y correr `--tags serve`
 5. ⚠️ El nombre debe coincidir **exactamente** en consola, política y playbook (ej. `camera` ≠ `camara`): si no, el DNS no resuelve o la conexión no llega (timeout), sin ningún error
 
-Requisito: rp1 tiene **`tag:homelab`** (los hosts de Services deben tener tag; además desactiva el vencimiento de la llave).
+Requisito: el gateway (pc1, identidad heredada de rp1) tiene **`tag:homelab`** (los hosts de Services deben tener tag; además desactiva el vencimiento de la llave).
 
 | Servicio | URL | ClusterIP destino |
 |---|---|---|
@@ -221,7 +220,7 @@ Requisito: rp1 tiene **`tag:homelab`** (los hosts de Services deben tener tag; a
 - **Longhorn removido** (ADR-016) — causaba bloqueos de kernel en rp3 (iSCSI). StorageClasses `longhorn`/`longhorn-static`, PVs huérfanos y CSIDriver eliminados (nov 2026). `local-path` es la **única** StorageClass default.
 - **Siempre declarar `storageClassName: local-path`** en PVCs y en values de Helm (ej. Redis de falcosidekick, Loki) — no depender del default.
 - **local-path** usa `WaitForFirstConsumer` — el PVC permanece Pending hasta que un Pod lo use, esto es normal.
-- Los pods stateful tienen `nodeSelector` explícito — si se mueven de nodo pierden sus datos. Preferir workers (SSD), no rp1.
+- Los pods stateful tienen `nodeSelector` explícito — si se mueven de nodo pierden sus datos. Preferir workers con SSD (rp2/rp3) salvo I/O secuencial (pc1, HDD).
 - Paths en workers: `/mnt/ssd` (SSD montado), `/mnt/ssd/rancher`, `/mnt/ssd/docker`
 - **pc1-node:** LV `ubuntu-vg/rancher` (600 G, HDD) montado directo en `/var/lib/rancher` → imágenes y PVs local-path no llenan `/`. ~228 G libres en el VG (`lvextend -r`). HDD: bueno para grabaciones, malo para I/O aleatorio (Prometheus sigue en rp2).
 - Si un PV/namespace queda en `Terminating` por finalizers de un driver que ya no existe: `kubectl patch pv <pv> --type merge -p '{"metadata":{"finalizers":null}}'` (solo si el driver fue removido).
@@ -237,23 +236,22 @@ Requisito: rp1 tiene **`tag:homelab`** (los hosts de Services deben tener tag; a
 
 ---
 
-## Servicios en rp1-master
+## Servicios en el gateway (pc1-node, ADR-021)
 
 | Servicio | Tipo | Función |
 |----------|------|---------|
-| dnsmasq | systemd | DHCP (LAN) + DNS (.homelab.local, .k8s.homelab.local) |
-| k3s server | systemd | Kubernetes control plane |
-| Traefik | Docker | Reverse proxy servicios legacy (:80/:443) |
-| Tailscale | systemd | VPN mesh (`tag:homelab`) + subnet router (10.0.0.0/24, `--tags routes`) + Tailscale Services (`--tags serve`) |
-| UFW | systemd | Firewall — reglas en /etc/ufw/before.rules |
-| PostgreSQL | Docker + systemd | Base de datos para apps k8s (5432) |
-| GitHub Actions Runner | systemd | CI/CD self-hosted |
+| dnsmasq | systemd | DHCP (solo LAN `enp2s0`) + DNS (.homelab.local, .k8s.homelab.local) en LAN, WAN y Tailscale |
+| k3s server | systemd | Kubernetes control plane (pc1 también es worker) |
+| Tailscale | systemd | VPN mesh (`tag:homelab`, IP 100.107.98.121 heredada de rp1) + subnet router 10.0.0.0/24 + 7 Tailscale Services |
+| UFW | systemd | Firewall — NAT/DNAT/FORWARD en /etc/ufw/before.rules (WAN `enx00e04c683da2`, LAN `enp2s0`) |
 
-NFS/TFTP instalados (nodos bootean desde SSD local). ⚠️ Los servicios NFS (`nfs-mountd`, `rpcbind`, …) **están corriendo** en rp1 aunque no se usan.
+**No migrados desde rp1** (sus datos siguen en el SSD de rp1): PostgreSQL en Docker (para n8n, no desplegado), Traefik en Docker (servicios legacy `*.homelab.local`), WireGuard, NFS/TFTP.
+
+pc1 tiene `/run/systemd/network/zzzz-dracut-default.network` (DHCP en **cualquier** interfaz nueva): una NIC que se conecte pide IP sola. Para probar una NIC sin IP: un `.network` propio con `DHCP=no` y `arping -D -I <nic> <ip>`.
 
 **iSCSI desactivado** en los 3 nodos (`playbooks/disable-iscsi.yml`): `iscsid.socket`, `iscsid.service` y `open-iscsi.service` enmascarados + `blacklist iscsi_tcp`. Reversible con `systemctl unmask`. Resto de Longhorn (ADR-016).
 
-⚠️ **El GitHub Actions runner no está instalado** en rp1 (no hay unit `actions.runner.*` ni `~/actions-runner`).
+⚠️ **El GitHub Actions runner no está instalado** (estaba previsto en rp1, retirado) (no hay unit `actions.runner.*` ni `~/actions-runner`).
 
 ---
 
@@ -310,7 +308,7 @@ Estado real del cluster (nov 2026). Verificar con `kubectl get ns` y `kubectl ge
   - Estado real: `detection_enabled` en `/api/stats` (`kubectl exec -n cameras deploy/frigate -c frigate -- curl -s localhost:5000/api/stats`). **No confiar** en MQTT `detect/state` (repite el payload recibido), en `detection_fps` (0 también = escena sin movimiento) ni en `/api/config` (muestra el YAML cargado).
   - **Aviso de cada cambio** (`07-frigate-estado.yml`): pod que escucha MQTT `frigate/+/detect/state` (`mosquitto_sub -R`, ignora retenidos) y publica en ntfy `camara` con el token de frigate-notify: ON → "Cámara armada" (prio 3), OFF → "Cámara desarmada" (prio 4), otro valor → "Orden ignorada" (prio 4). Avisa en cada orden recibida, aunque no cambie el estado (OFF estando en OFF también notifica).
   - **Alarma visual** (`08-alarma-visual.yml`): review `alert` (persona) en MQTT `frigate/reviews` → foco WiZ del living (192.168.1.165) parpadea y queda en rojo 3 min, luego restaura su estado previo. Solo 19-07 h (`ALARMA_DESDE/HASTA`) y solo con la cámara armada (detect OFF = sin alerts). Python stdlib (MQTT mínimo propio, sin pip). Probar de día: `kubectl set env deploy/alarma-visual -n cameras ALARMA_DESDE=0 ALARMA_HASTA=24 ALARMA_SEGUNDOS=20` + evento manual; volver con `kubectl apply -f 08-alarma-visual.yml`.
-  - La presencia por WiFi desde rp1 no es confiable (los equipos 2.4 GHz desaparecen en ahorro de energía) → usar la geocerca del teléfono.
+  - La presencia por WiFi desde el gateway no es confiable (los equipos 2.4 GHz desaparecen en ahorro de energía) → usar la geocerca del teléfono.
 
 ### casa (PWA)
 - `apps/casa`: API Go (solo stdlib) que embebe la PWA React (`go:embed web/dist`). Un binario, imagen distroless nonroot, multi-arch. ADR-020.
@@ -345,13 +343,13 @@ Frigate --MQTT frigate/reviews--> Mosquitto --> frigate-notify --HTTP + snapshot
 - Alertmanager → ntfy self-hosted, topic **`alertas`**, `?template=alertmanager` (plantilla nativa de ntfy). Usuario ntfy `alertmanager` write-only; token en Secret `alertmanager-ntfy` (montado como `credentials_file`). Antes usaba un topic público de ntfy.sh.
 - Grafana secret cifrado con SOPS: `sops -d k8s-apps/monitoring-stack/grafana/secrets/05-grafana-secrets.yml | kubectl apply -f -` (llave age en la ubicación por defecto de sops).
 - **Alertas** (`prometheus/09-prometheus-rules.yml`, 22 reglas en 5 grupos): nodos (caído, CPU, memoria, disco `/` y `/var/lib/rancher` + predicción 24h, temperatura Pi `cpu-thermal` 75/82 °C · x86 `x86_pkg_temp` 85/95 °C, PSI I/O y memoria, NTP, reinicio), servicios (systemd caído/failed, probes blackbox), kubernetes (CrashLoop >3 reinicios/15m, pod no listo excl. Succeeded, nodo NotReady, PVC >85%), frigate (cámara sin video, frames saltados, inferencia lenta), monitoreo (target caído).
-- **Dead man's switch:** regla `Watchdog` (`vector(1)`, siempre disparada) → Alertmanager la envía **solo** a Healthchecks.io cada 5 min (nunca a ntfy). Si deja de llegar (corte de luz, rp1/rp2 caído, sin internet, Prometheus/Alertmanager rotos), Healthchecks avisa por canal externo. URL de ping (UUID = credencial) en Secret `alertmanager-healthchecks` (no en git), montado junto al token ntfy vía `projected`. **No silenciar ni borrar `Watchdog`.**
+- **Dead man's switch:** regla `Watchdog` (`vector(1)`, siempre disparada) → Alertmanager la envía **solo** a Healthchecks.io cada 5 min (nunca a ntfy). Si deja de llegar (corte de luz, gateway (pc1) o rp2 caído, sin internet, Prometheus/Alertmanager rotos), Healthchecks avisa por canal externo. URL de ping (UUID = credencial) en Secret `alertmanager-healthchecks` (no en git), montado junto al token ntfy vía `projected`. **No silenciar ni borrar `Watchdog`.**
 - Ruteo por severidad → prioridad ntfy: `critical` = 5 (repite c/1h), `warning` = 3 (c/4h), `info` = 2 (sin "resolved"). Inhibiciones: NodoSinRespuesta silencia el resto del nodo; TemperaturaCritica silencia TemperaturaAlta.
 - Validar antes de aplicar: `promtool check rules` (en el pod de Prometheus) y `amtool check-config` (en el de Alertmanager). Tras aplicar, esperar sync del ConfigMap y `POST /-/reload` en ambos.
 - Prueba de alerta: `kubectl exec -n monitoring deploy/alertmanager -- wget -qO- --header='Content-Type: application/json' --post-data='[{"labels":{"alertname":"Prueba","severity":"warning"}}]' http://localhost:9093/api/v2/alerts`
 - `spec.clusterIP` es inmutable: para fijarla en un Service existente hay que borrarlo y recrearlo.
 - Dashboards en carpeta "Homelab", montados juntos vía volumen `projected`: `Pods Monitor` (09), **`Frigate`** (10) y **`Nodos`** (11: hardware, PSI, servicios systemd, kernel/SO, red). Frigate y Nodos se **generan** con `grafana/dashboards/gen-*-dashboard.py` — editar el script y regenerar, no el YAML.
-- node-exporter (systemd, no k8s) tiene `--collector.systemd` limitado a los units de `node_exporter_systemd_units` en `playbooks/node-exporter.yml`. Agregar un servicio a vigilar = agregarlo a esa lista. El job de Prometheus pone el label `node` (rp1-master/rp2-node/rp3-node/pc1-node).
+- node-exporter (systemd, no k8s) tiene `--collector.systemd` limitado a los units de `node_exporter_systemd_units` en `playbooks/node-exporter.yml`. Agregar un servicio a vigilar = agregarlo a esa lista. El job de Prometheus pone el label `node` (pc1-node/rp2-node/rp3-node; rp1-master retirado, ADR-021).
 - Scrape de Frigate descarta series `type="Other"` y las labels `cmdline`/`pid` (cambian en cada reinicio → alta cardinalidad).
 - Prometheus recarga config con `wget -qO- --post-data='' http://localhost:9090/-/reload`, pero el ConfigMap tarda ~1 min en llegar al pod: esperar antes de recargar.
 
@@ -369,7 +367,7 @@ Frigate --MQTT frigate/reviews--> Mosquitto --> frigate-notify --HTTP + snapshot
 
 `.github/workflows/test-app.yml` — build y push al registry local en cada push a `main` que modifica `apps/**`.
 
-- Corre en self-hosted runner (`[self-hosted, homelab]`) en rp1-master
+- Corre en self-hosted runner (`[self-hosted, homelab]`) — no instalado (era rp1, retirado)
 - Security gate previo verifica que el actor sea el owner del repo (protección contra fork PRs maliciosos)
 - Pushea a `registry.k8s.homelab.local` con tags: SHA completo, SHA corto, `latest`
 - ⚠️ El registry **no está desplegado** actualmente → el workflow fallará hasta redesplegar `k8s-apps/registry/`
@@ -392,13 +390,13 @@ Frigate --MQTT frigate/reviews--> Mosquitto --> frigate-notify --HTTP + snapshot
 
 ## Ansible
 
-Ansible corre desde Mac. Nodos accesibles via ProxyJump por rp1.
+Ansible corre desde Mac. El gateway (pc1) por su WAN `192.168.1.89`; rp2/rp3 vía ProxyJump por el gateway.
 
-**Antes de correr playbooks:** verificar IP WAN de rp1 en `inventory/inventory.yml`.
+⚠️ **Playbooks escritos para rp1** (`gateway.yml`, el play del server de `k3s.yml`, el play del gateway de `firewall.yml`) tienen un **seguro** que los detiene: pc1 se configuró a mano en la migración y esos plays podrían pisar su red/firewall/k3s. Adaptarlos (ADR-021) antes de correrlos con `-e gateway_play_revisado=true`.
 
 | Playbook | Función | Target |
 |----------|---------|--------|
-| `gateway.yml` | Config completa rp1 (dnsmasq, WireGuard, NFS) | gateway |
+| `gateway.yml` | Config del gateway (dnsmasq, WireGuard, NFS) — **escrito para rp1, con seguro** | gateway |
 | `common.yml` | Timezone, NTP, paquetes base | all |
 | `firewall.yml` | UFW + NAT rules en before.rules | all |
 | `k3s.yml` | Instalar k3s server y agents | all |
@@ -460,7 +458,7 @@ kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata
 # Fix: flannel-iface: eth0 en /etc/rancher/k3s/config.yaml + restart k3s
 ```
 
-### Nodos sin internet después de reboot de rp1
+### Nodos sin internet después de reboot del gateway
 Causa probable: `netfilter-persistent` sobrescribió reglas UFW.
 ```bash
 # Diagnóstico (debe mostrar src 10.0.0.0/24)
@@ -474,7 +472,7 @@ ssh admin@10.0.0.1 "sudo systemctl disable netfilter-persistent; sudo rm -f /etc
 
 ### DNS no resuelve desde Mac via Tailscale
 ```bash
-tailscale status | grep rp1-master   # IP actual de rp1
+tailscale status | grep 100.107.98.121   # gateway (pc1)
 dig @100.107.98.121 grafana.k8s.homelab.local  # probar directo
 # Si timeout: dnsmasq no escucha en tailscale0 → ansible-playbook playbooks/gateway.yml
 # Si IP cambió: actualizar /etc/resolver/homelab.local y /etc/resolver/k8s.homelab.local
@@ -503,7 +501,7 @@ Los nodos usan netplan (no DHCP). Verificar `/etc/netplan/01-network.yaml` y `su
 ### SSH a nodos desde Mac
 ```bash
 ssh admin@10.0.0.2                            # directo vía subnet router (preferido)
-# Si falla: ¿rp1 anuncia la ruta? ssh admin@100.107.98.121 'tailscale debug prefs | grep -A2 AdvertiseRoutes'
+# Si falla: ¿el gateway anuncia la ruta? ssh admin@100.107.98.121 'tailscale debug prefs | grep -A2 AdvertiseRoutes'
 #   → ansible-playbook playbooks/tailscale.yml --tags routes  (usa `tailscale set`, NO `tailscale up` que resetea flags)
 ssh -J admin@100.107.98.121 admin@10.0.0.2   # fallback
 ssh -J admin@192.168.1.89 admin@10.0.0.2     # via WAN (si IP conocida)
@@ -542,7 +540,7 @@ aren-house/
 │   └── test-app/
 ├── stacks/                    # Docker Compose (migración en curso)
 └── docs/
-    ├── decisions/             # ADRs 001-020
+    ├── decisions/             # ADRs 001-021
     ├── concepts/
     ├── guides/                # firewall.md, k3s-guide.md, network-troubleshooting.md
     ├── reference/             # IPs, URLs, comandos
@@ -567,7 +565,12 @@ aren-house/
 - [x] Panel "CPU Usado por Pod" completado
 - [x] Dashboard Nodos + collector systemd en node-exporter
 - [x] iSCSI desactivado y enmascarado en los 3 nodos
-- [ ] Desactivar servicios NFS en rp1 si no se usan
+- [ ] Decidir destino de rp1 (reparar `eth0`/reemplazar como worker). ⚠️ Antes de arrancarlo con su SSD: borrar `/var/lib/tailscale/` (misma identidad que pc1)
+- [ ] Migrar o descartar PostgreSQL/Traefik de Docker que vivían en rp1 (n8n apunta a 10.0.0.1:5432)
+- [ ] Adaptar `gateway.yml`, `k3s.yml` (server) y `firewall.yml` (gateway) a pc1 y quitar el seguro (ADR-021)
+- [ ] Batería RTC para las Pi + protector de sobretensiones en módem y rack
+- [ ] Adaptador USB-Ethernet de repuesto o NIC PCIe de 2 puertos en pc1
+- [ ] Borrar `/var/lib/rancher/migracion-rp1/` en pc1 cuando ya no haga falta (tiene token de k3s y estado de Tailscale)
 - [ ] Reinstalar GitHub Actions runner (`playbooks/github-runner.yml`) + registry para que el CI/CD vuelva a funcionar
 - [x] Alertas Prometheus (22 reglas) → ntfy `alertas` con prioridad por severidad
 - [x] Dead man's switch: Watchdog → Healthchecks.io
@@ -586,7 +589,7 @@ aren-house/
 - [ ] Cert-Manager (TLS)
 - [ ] Migrar Pi-hole al cluster
 - [ ] Split DNS en Tailscale Admin (eliminar /etc/resolver/ manual)
-- [ ] IP estática WAN para rp1
+- [x] IP estática WAN para el gateway (192.168.1.89 en pc1)
 
 ---
 
@@ -606,3 +609,4 @@ aren-house/
 | 018 | Primer nodo x86_64 (pc1-node) en el cluster arm64 |
 | 019 | Frigate en pc1-node con detector OpenVINO (CPU) |
 | 020 | PWA propia `casa` (Go + React) en vez de Home Assistant |
+| 021 | pc1-node asume gateway + control plane; rp1 retirado (eth0 dañado) |

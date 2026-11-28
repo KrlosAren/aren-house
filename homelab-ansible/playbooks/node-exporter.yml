@@ -17,12 +17,12 @@
     # Collector systemd: estado de los servicios críticos (dashboard "Nodos" en Grafana).
     # Solo estos units → evita exportar los ~200 units de cada nodo (cardinalidad).
     node_exporter_systemd_units:
-      - k3s                # rp1 (control plane)
+      - k3s                # pc1 (control plane, ADR-021)
       - k3s-agent          # rp2, rp3
       - containerd
       - docker
-      - dnsmasq            # rp1
-      - tailscaled         # rp1
+      - dnsmasq            # pc1 (gateway)
+      - tailscaled         # pc1 (gateway)
       - ssh
       - chrony
       - node_exporter

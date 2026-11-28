@@ -46,3 +46,4 @@ Cada ADR sigue esta estructura:
 | 018 | [Primer nodo x86_64 (pc1-node) en el cluster arm64](018-nodo-x86-pc1.md) | Aceptado | 2026-11-22 |
 | 019 | [Frigate en pc1-node con detector OpenVINO](019-frigate-en-pc1-openvino.md) | Aceptado | 2026-11-23 |
 | 020 | [PWA propia casa en vez de Home Assistant](020-pwa-casa-sobre-home-assistant.md) | Aceptado | 2026-11-26 |
+| 021 | [pc1 asume gateway y control plane (rp1 retirado)](021-pc1-gateway-y-control-plane.md) | Aceptado | 2026-11-28 |

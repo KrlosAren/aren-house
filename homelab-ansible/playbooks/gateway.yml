@@ -2,6 +2,16 @@
 - name: Configure Gateway
   hosts: gateway
   become: yes
+  pre_tasks:
+    - name: "SEGURO (ADR-021): este play se escribió para rp1 (Raspberry Pi) y aún no se adaptó a pc1"
+      fail:
+        msg: >-
+          El gateway ahora es pc1-node (x86, dos NICs, configurado a mano en la migración).
+          Este play puede pisar su red/firewall/k3s. Revisar el play contra ADR-021 y correr con
+          -e gateway_play_revisado=true solo después de revisarlo.
+      when: not (gateway_play_revisado | default(false) | bool)
+      tags: always
+
 
   vars:
     # WireGuard perrs
@@ -13,11 +23,11 @@
     # PXE boot hosts
     dnsmasq_hosts:
       - name: rp2
-        mac: "2c:cf:67:88:9e:f5"
+        mac: "2c:cf:67:a9:b9:13"
         ip: "10.0.0.2"
 
       - name: rp3
-        mac: "2c:cf:67:a9:b9:13"
+        mac: "2c:cf:67:88:9e:f5"
         ip: "10.0.0.3"
 
       - name: switch

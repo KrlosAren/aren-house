@@ -40,9 +40,9 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9115"
     spec:
-      # Forzar al master para que el probe ICMP/TCP sea desde un nodo conocido
+      # En el gateway (pc1-node desde ADR-021): los probes ICMP/TCP salen desde un nodo conocido
       nodeSelector:
-        kubernetes.io/hostname: rp1-master
+        kubernetes.io/hostname: pc1-node
       containers:
         - name: blackbox-exporter
           image: prom/blackbox-exporter:v0.25.0
