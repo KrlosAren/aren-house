@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Homelab con Raspberry Pi 5 (arm64) y una PC x86_64. **`pc1-node` (x86, i7-4770, HDD 1 TB) es gateway/router + k3s control plane + worker** desde nov 2026 (ADR-021). `rp2-node` y `rp3-node` son workers con SSD local → **cluster multi-arquitectura**. `rp1-master` (Pi) está **retirado**: su `eth0` se dañó (probable descarga eléctrica); su SSD quedó como respaldo.
+Homelab con Raspberry Pi 5 (arm64) y una PC x86_64. **`pc1-node` (x86, i7-4770, HDD 1 TB) es gateway/router + k3s control plane + worker** desde nov 2026 (ADR-021). `rp1-node`, `rp2-node` y `rp3-node` son workers con SSD local → **cluster multi-arquitectura**. rp1 fue el gateway hasta ADR-021 (su `eth0` quedó dañado: ahora negocia solo 100 Mbps) y volvió como worker `rp1-node`.
 
 **Usuario:** Experiencia sólida en Docker, aprendiendo Kubernetes paso a paso. Migra servicios Docker → k3s de forma gradual.
 
@@ -48,6 +48,7 @@ Internet (CGNAT)
  enp2s0 LAN 10.0.0.0/24
       │
  Switch TP-Link (10.0.0.5)
+      ├── rp1-node  10.0.0.6  k3s worker, SSD 240GB (ex gateway; eth0 a 100 Mbps)
       ├── rp2-node  10.0.0.2  k3s worker, SSD 500GB
       └── rp3-node  10.0.0.3  k3s worker, SSD 500GB
 
@@ -61,7 +62,7 @@ Tailscale VPN: 100.x.x.x (mesh, bypasses CGNAT)
 | pc1-node | 10.0.0.4 + **10.0.0.1** | 44:8a:5b:5b:0e:4f | **Gateway + k3s control plane** + worker x86_64 (`enp2s0`) |
 | rp2-node | 10.0.0.2 | 2c:cf:67:a9:b9:13 | k3s worker |
 | rp3-node | 10.0.0.3 | 2c:cf:67:88:9e:f5 | k3s worker |
-| ~~rp1-master~~ | — | 2c:cf:67:a9:b8:51 | **Retirado** (ADR-021): `eth0` dañado |
+| rp1-node | 10.0.0.6 | 2c:cf:67:a9:b8:51 | k3s worker (ex rp1-master, ADR-021). `eth0` solo funciona a **100 Mbps** (a 1 Gbps: errores masivos de RX) |
 | switch | 10.0.0.5 | ec:75:0c:ff:fc:d6 | TP-Link SG105PE |
 
 **Red de la casa (módem Movistar 192.168.1.0/24, WiFi "casona") — fuera del homelab:**
@@ -349,7 +350,7 @@ Frigate --MQTT frigate/reviews--> Mosquitto --> frigate-notify --HTTP + snapshot
 - Prueba de alerta: `kubectl exec -n monitoring deploy/alertmanager -- wget -qO- --header='Content-Type: application/json' --post-data='[{"labels":{"alertname":"Prueba","severity":"warning"}}]' http://localhost:9093/api/v2/alerts`
 - `spec.clusterIP` es inmutable: para fijarla en un Service existente hay que borrarlo y recrearlo.
 - Dashboards en carpeta "Homelab", montados juntos vía volumen `projected`: `Pods Monitor` (09), **`Frigate`** (10) y **`Nodos`** (11: hardware, PSI, servicios systemd, kernel/SO, red). Frigate y Nodos se **generan** con `grafana/dashboards/gen-*-dashboard.py` — editar el script y regenerar, no el YAML.
-- node-exporter (systemd, no k8s) tiene `--collector.systemd` limitado a los units de `node_exporter_systemd_units` en `playbooks/node-exporter.yml`. Agregar un servicio a vigilar = agregarlo a esa lista. El job de Prometheus pone el label `node` (pc1-node/rp2-node/rp3-node; rp1-master retirado, ADR-021).
+- node-exporter (systemd, no k8s) tiene `--collector.systemd` limitado a los units de `node_exporter_systemd_units` en `playbooks/node-exporter.yml`. Agregar un servicio a vigilar = agregarlo a esa lista. El job de Prometheus pone el label `node` (pc1-node/rp1-node/rp2-node/rp3-node).
 - Scrape de Frigate descarta series `type="Other"` y las labels `cmdline`/`pid` (cambian en cada reinicio → alta cardinalidad).
 - Prometheus recarga config con `wget -qO- --post-data='' http://localhost:9090/-/reload`, pero el ConfigMap tarda ~1 min en llegar al pod: esperar antes de recargar.
 
@@ -565,7 +566,7 @@ aren-house/
 - [x] Panel "CPU Usado por Pod" completado
 - [x] Dashboard Nodos + collector systemd en node-exporter
 - [x] iSCSI desactivado y enmascarado en los 3 nodos
-- [ ] Decidir destino de rp1 (reparar `eth0`/reemplazar como worker). ⚠️ Antes de arrancarlo con su SSD: borrar `/var/lib/tailscale/` (misma identidad que pc1)
+- [x] rp1 de vuelta como worker `rp1-node` (10.0.0.6): SSD limpiado (sin Tailscale/k3s server/dnsmasq/Docker), cloud-init sin red ni hostname
 - [ ] Migrar o descartar PostgreSQL/Traefik de Docker que vivían en rp1 (n8n apunta a 10.0.0.1:5432)
 - [ ] Adaptar `gateway.yml`, `k3s.yml` (server) y `firewall.yml` (gateway) a pc1 y quitar el seguro (ADR-021)
 - [ ] Batería RTC para las Pi + protector de sobretensiones en módem y rack

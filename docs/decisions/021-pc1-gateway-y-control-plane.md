@@ -64,3 +64,9 @@ Errores de diagnóstico que costaron tiempo (para no repetirlos):
 - Protector contra sobretensiones en la línea del módem y en la alimentación del rack.
 - Adaptador USB-Ethernet de repuesto (o NIC PCIe de dos puertos en pc1).
 - Decidir el destino de rp1 (reparar/reemplazar como worker) y migrar o descartar PostgreSQL/Traefik de Docker.
+
+## Adenda (2026-11-28, tarde): rp1 vuelve como worker `rp1-node`
+
+El SSD de rp1 se limpió desde pc1 (montado por USB) para quitarle el rol de gateway: red `eth0` 10.0.0.6 (sin la `10.0.0.1` que ahora es de pc1, ni WAN), hostname `rp1-node` (también en el `user-data` de cloud-init, con `preserve_hostname: true` y `network: {config: disabled}` para que cloud-init no lo revierta), deshabilitados k3s server, Tailscale, dnsmasq, Docker/PostgreSQL, netfilter-persistent, WireGuard y NFS; borrados `/var/lib/tailscale/` (identidad duplicada de pc1), la copia del estado de k3s server y las credenciales del nodo `rp1-master`; instalado `k3s-agent` igual que rp2 (`K3S_URL=https://10.0.0.1:6443`) y el firewall de worker de rp2. Se conservaron las imágenes (15 GB) y los volúmenes de Docker/PostgreSQL. Respaldo de lo modificado en pc1: `/var/lib/rancher/migracion-rp1/ssd-rp1-pre-limpieza.tgz`.
+
+Resultado: `rp1-node` Ready, 0 errores en `eth0`, pero el enlace **negocia 100 Mbps**: a 1 Gbps (4 pares) la señal llegaba corrupta; a 100 Mbps (2 pares) funciona. Consistente con un PHY parcialmente dañado. Suficiente para un worker; no usarlo para tráfico pesado (p. ej. grabaciones).

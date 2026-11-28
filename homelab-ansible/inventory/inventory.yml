@@ -17,6 +17,11 @@ all:
           ansible_user: admin
           ansible_python_interpreter: /usr/bin/python3
           ansible_ssh_common_args: "-o ProxyJump=admin@192.168.1.89"
+        rp1-node:  # ex rp1-master (gateway hasta ADR-021). eth0 negocia solo 100 Mbps
+          ansible_host: 10.0.0.6
+          ansible_user: admin
+          ansible_python_interpreter: /usr/bin/python3
+          ansible_ssh_common_args: "-o ProxyJump=admin@192.168.1.89"
         pc1-node:  # PC x86_64 (i7-4770, HD 4600, 11 GiB, HDD 1 TB) — también es el gateway
           ansible_host: 192.168.1.89   # WAN (adaptador USB); antes 10.0.0.4 vía ProxyJump por rp1
           ansible_user: admin
@@ -29,5 +34,3 @@ all:
           dnsmasq_interface: enp2s0
           dnsmasq_wan_interface: enx00e04c683da2
 
-    # retirados:
-    #   rp1-master  (ansible_host 192.168.1.89 / 10.0.0.1) — ver ADR-021
