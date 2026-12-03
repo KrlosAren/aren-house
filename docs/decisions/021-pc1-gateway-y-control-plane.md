@@ -89,7 +89,7 @@ Entre el 28-nov 18 h y el 29-nov 08:47 el enlace WAN (`enx00e04c683da2` → mód
 
 ## Adenda (2026-12-03): WAN a 1 Gbps y DNS de los pods
 
-- Tras desconectar y reconectar todo, la WAN negocia **1000 Mb/s** (antes siempre 100) con 2 cambios de carrier en 38 min (los del arranque). rp1-node volvió Ready (100 Mb/s, 0 errores).
+- **Causa del flapping: el cable.** Con otro cable entre el módem y el adaptador, la WAN negocia **1000 Mb/s** (antes siempre 100) con 2 cambios de carrier en 38 min (los del arranque). Queda descartado el módem (sospechoso de la adenda del 30-nov): el cable del 29-nov también estaba malo o era de solo 2 pares útiles. El *speed-down* a 100 Mb/s del PHY Realtek era el síntoma de pares 4-5/7-8 dañados. rp1-node volvió Ready (100 Mb/s, 0 errores).
 - Con CoreDNS corriendo en pc1, **todo el DNS de los pods hacía timeout** (incluido el Watchdog → `hc-ping.com`): dnsmasq filtra por la interfaz de *entrada* y los pods de pc1 llegan a `10.0.0.1` por `cni0`, no por `enp2s0`. Se agregó `interface=cni0` + `no-dhcp-interface=cni0`.
 - Eso destapó otro fallo: con `search … homelab.local` y `ndots:5`, el comodín `address=/.homelab.local/10.0.0.1` respondía a los nombres de búsqueda (`mosquitto.cameras.svc.cluster.local.homelab.local` → `10.0.0.1`) → `alarma-visual` y `frigate-estado` en CrashLoop ("Connection refused"). Antes quedaba oculto porque esas consultas morían por timeout y el resolver seguía con el nombre real. Se **quitó el comodín** (apuntaba al Traefik Docker de rp1, no migrado); `homelab.local` conserva los `host-record` de los nodos y `*.k8s.homelab.local`.
 - Limitación: dnsmasq responde NXDOMAIN al AAAA de `*.k8s.homelab.local` → los pods con musl (Alpine) no lo resuelven. Sin uso actual.
