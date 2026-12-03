@@ -33,4 +33,4 @@ dnsmasq_log_dhcp: true
 dnsmasq_log_file: /var/log/dnsmasq.log
 
 # Interfaz WAN (hacia el modem)
-dnsmasq_wan_interface: enx00e04c683da2
+dnsmasq_wan_interface: enxec1ac301530a

@@ -15,7 +15,7 @@ Instala y configura dnsmasq como servidor DHCP, DNS y TFTP para el homelab.
 | Variable | Default | Descripción |
 |----------|---------|-------------|
 | `dnsmasq_interface` | `eth0` | Interfaz de red interna |
-| `dnsmasq_wan_interface` | `enx00e04c683da2` | Interfaz WAN (hacia modem) |
+| `dnsmasq_wan_interface` | `enxec1ac301530a` | Interfaz WAN (hacia modem) |
 | `dnsmasq_dns_servers` | `[1.1.1.1, 8.8.8.8]` | DNS upstream |
 | `dnsmasq_domain` | `homelab.local` | Dominio local |
 | `dnsmasq_network.gateway` | `10.0.0.1` | IP del gateway |

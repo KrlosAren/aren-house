@@ -122,6 +122,19 @@ data:
               summary: "{{ $labels.node }} se reinició"
               description: "{{ $labels.node }} arrancó en los últimos 15 minutos. Si no fue planificado: corte de luz, kernel panic o watchdog."
 
+          # Enlace físico que se corta y vuelve (flapping): cable/puerto dañado o PHY fallando.
+          # Nov 2026: la WAN de pc1 (enx00e04c683da2) tuvo ~475 cambios en 24 h y el homelab
+          # quedaba inalcanzable por ráfagas. Cada corte = 2 cambios (off + on) → > 6 = más de 3 cortes.
+          # Se evalúa en el nodo (Prometheus lo scrapea por la LAN), así que funciona aunque la WAN falle;
+          # el aviso al iPhone puede llegar con retraso (ntfy necesita internet para el push).
+          - alert: EnlaceInestable
+            expr: increase(node_network_carrier_changes_total{device!~"veth.*|cni.*|flannel.*|cali.*|tailscale.*|docker.*|lo"}[15m]) > 6
+            labels:
+              severity: warning
+            annotations:
+              summary: "Enlace inestable: {{ $labels.device }} en {{ $labels.node }}"
+              description: "{{ $labels.device }} en {{ $labels.node }} cambió de estado {{ $value | printf \"%.0f\" }} veces en 15 min. Revisar cable, puerto del switch/módem o la NIC (ethtool, journalctl -k | grep carrier)."
+
       # ------------------------------------------------------------------ Servicios (systemd)
       - name: servicios
         rules:

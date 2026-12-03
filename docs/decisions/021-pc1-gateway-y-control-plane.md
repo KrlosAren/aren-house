@@ -70,3 +70,26 @@ Errores de diagnóstico que costaron tiempo (para no repetirlos):
 El SSD de rp1 se limpió desde pc1 (montado por USB) para quitarle el rol de gateway: red `eth0` 10.0.0.6 (sin la `10.0.0.1` que ahora es de pc1, ni WAN), hostname `rp1-node` (también en el `user-data` de cloud-init, con `preserve_hostname: true` y `network: {config: disabled}` para que cloud-init no lo revierta), deshabilitados k3s server, Tailscale, dnsmasq, Docker/PostgreSQL, netfilter-persistent, WireGuard y NFS; borrados `/var/lib/tailscale/` (identidad duplicada de pc1), la copia del estado de k3s server y las credenciales del nodo `rp1-master`; instalado `k3s-agent` igual que rp2 (`K3S_URL=https://10.0.0.1:6443`) y el firewall de worker de rp2. Se conservaron las imágenes (15 GB) y los volúmenes de Docker/PostgreSQL. Respaldo de lo modificado en pc1: `/var/lib/rancher/migracion-rp1/ssd-rp1-pre-limpieza.tgz`.
 
 Resultado: `rp1-node` Ready, 0 errores en `eth0`, pero el enlace **negocia 100 Mbps**: a 1 Gbps (4 pares) la señal llegaba corrupta; a 100 Mbps (2 pares) funciona. Consistente con un PHY parcialmente dañado. Suficiente para un worker; no usarlo para tráfico pesado (p. ej. grabaciones).
+
+## Adenda (2026-11-29): flapping de la WAN de pc1
+
+Entre el 28-nov 18 h y el 29-nov 08:47 el enlace WAN (`enx00e04c683da2` → módem) se cortó y volvió ~200 veces (475 cambios de carrier en 24 h), en ráfagas de varios minutos: Tailscale, las URLs y la salida a internet de los nodos caían en cada ráfaga. pc1 no se reinició; sin desconexiones USB ni errores de `xhci`, 0 errores de RX en la interfaz, pero el enlace gigabit negociaba **100 Mb/s** → falla en los pares del cable o en el puerto del módem (el mismo tramo dañado en el incidente).
+
+- Mitigación: WAN forzada a anunciar solo `100baset-full` con `/etc/systemd/network/05-wan-100m.link` (en pc1, fuera de git). Debe ordenarse **antes** que `10-netplan-enx00e04c683da2.link` (systemd aplica solo el primer `.link` que coincide) y repetir `Name`/`WakeOnLan`. rp1 recibió el equivalente `05-eth0-100m.link`.
+- Nueva alerta `EnlaceInestable`: más de 3 cortes en 15 min en cualquier interfaz física.
+- Pendiente: cambiar el cable y el puerto del módem; si persiste, reemplazar el adaptador (idealmente NIC PCIe).
+- Nota operativa: la WAN tiene `ufw limit` en SSH; muchos SSH seguidos devuelven "Connection refused". Usar la IP de Tailscale o una sola sesión.
+
+## Adenda (2026-11-30): adaptador WAN reemplazado
+
+- 29-nov 21:42: cable y puerto del módem nuevos → estable. 21:58: se forzó `speed 1000` en remoto **sin reversión programada**; el enlace no levantó y pc1 quedó sin WAN ~20 h (no fue una falla nueva). Lección: todo cambio de red remoto, con `systemd-run --on-active` de reversión antes de aplicarlo.
+- 30-nov: adaptador nuevo (RTL8153, `enxec1ac301530a`, MAC `ec:1a:c3:01:53:0a`). Llegó con DHCP (`zzzz-dracut-default.network`) y sin NAT/DNAT; se migró netplan, `before.rules`, `user*.rules`, dnsmasq y el `.link` con reversión de 5 min, se borraron las reglas iptables vivas del nombre viejo y se mandó ARP gratuito.
+- El adaptador nuevo **también** negocia 100 Mb/s (no anuncia 1000 aunque lo soporta: *speed-down* del PHY Realtek ante pares que fallan) y tuvo cortes en sus primeros 20 min. Con dos adaptadores, dos cables y dos puertos con el mismo síntoma, el sospechoso pasa a ser el **módem** (chip de switch dañado por el evento eléctrico). Pendiente confirmar conectando adaptador + cable al switch TP-Link (sin módem).
+- El forzado a 100 Mb/s (`Advertise=100baset-full`) se quitó: no evitó el flapping.
+
+## Adenda (2026-12-03): WAN a 1 Gbps y DNS de los pods
+
+- Tras desconectar y reconectar todo, la WAN negocia **1000 Mb/s** (antes siempre 100) con 2 cambios de carrier en 38 min (los del arranque). rp1-node volvió Ready (100 Mb/s, 0 errores).
+- Con CoreDNS corriendo en pc1, **todo el DNS de los pods hacía timeout** (incluido el Watchdog → `hc-ping.com`): dnsmasq filtra por la interfaz de *entrada* y los pods de pc1 llegan a `10.0.0.1` por `cni0`, no por `enp2s0`. Se agregó `interface=cni0` + `no-dhcp-interface=cni0`.
+- Eso destapó otro fallo: con `search … homelab.local` y `ndots:5`, el comodín `address=/.homelab.local/10.0.0.1` respondía a los nombres de búsqueda (`mosquitto.cameras.svc.cluster.local.homelab.local` → `10.0.0.1`) → `alarma-visual` y `frigate-estado` en CrashLoop ("Connection refused"). Antes quedaba oculto porque esas consultas morían por timeout y el resolver seguía con el nombre real. Se **quitó el comodín** (apuntaba al Traefik Docker de rp1, no migrado); `homelab.local` conserva los `host-record` de los nodos y `*.k8s.homelab.local`.
+- Limitación: dnsmasq responde NXDOMAIN al AAAA de `*.k8s.homelab.local` → los pods con musl (Alpine) no lo resuelven. Sin uso actual.
