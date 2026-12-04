@@ -1,0 +1,5 @@
+# Las variables reales del gateway están en inventory/group_vars/gateway.yml.
+# Segundos hasta la reversión automática de un cambio de netplan (si la verificación no la cancela)
+gateway_red_reversion_segundos: 300
+# Destinos que deben responder tras aplicar netplan (si no, la reversión queda armada)
+gateway_red_verificar: [1.1.1.1, 8.8.8.8]

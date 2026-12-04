@@ -1,0 +1,27 @@
+{# Gestionado por Ansible (roles/gateway_red, ADR-021). Reproduce el archivo real de pc1. #}
+# pc1-node: gateway + control plane del homelab (reemplaza a rp1, ADR-021).
+# Dos interfaces: WAN (adaptador USB, hacia el módem) y LAN ({{ lan_interface }}, hacia el switch).
+network:
+  version: 2
+  ethernets:
+    {{ lan_interface }}:                      # LAN del cluster
+      match:
+        macaddress: "{{ lan_mac }}"
+      set-name: {{ lan_interface }}
+      dhcp4: false
+      addresses:
+        - {{ lan_node_ip }}/24            # IP propia del nodo (k3s node-ip)
+        - {{ lan_ip }}/24            # gateway/DNS/API de la LAN (heredada de rp1)
+      nameservers:
+        addresses: [{{ lan_ip }}]    # dnsmasq local
+        search: [homelab.local]
+    {{ wan_interface }}:             # WAN: adaptador USB Realtek (el mismo que usaba rp1)
+      match:
+        macaddress: "{{ wan_mac }}"
+      set-name: {{ wan_interface }}
+      dhcp4: false               # IP fija: es la que el módem tiene reservada para esta MAC
+      addresses:
+        - {{ wan_ip }}/24
+      routes:
+        - to: default
+          via: {{ wan_gateway }}

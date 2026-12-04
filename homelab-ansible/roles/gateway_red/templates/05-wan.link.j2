@@ -1,0 +1,17 @@
+{# Gestionado por Ansible (roles/gateway_red, ADR-021). Reproduce el archivo real de pc1. #}
+# WAN de pc1 (adaptador USB Realtek RTL8153, reemplazado 30-nov-2026).
+# Reemplaza a 10-netplan-{{ wan_interface }}.link (systemd aplica solo el PRIMER .link que coincide),
+# por eso repite Name y WakeOnLan.
+# Advertise: anunciar siempre 1000baseT. El PHY Realtek hace "speed-down" (deja de anunciar 1000 y
+# queda en 100 Mb/s) tras una reconexión defectuosa; esto lo restablece al arrancar o reconectar el
+# adaptador. NO cubre la reconexión del cable: ahí, sudo ethtool -s {{ wan_interface }} advertise 0x03f
+# autoneg on (alerta WanVelocidadReducida). Con el respaldo WiFi ({{ wifi_interface }}) es seguro hacerlo en remoto.
+# Ver ADR-021, adenda 2026-12-03.
+[Match]
+PermanentMACAddress={{ wan_mac }}
+
+[Link]
+Name={{ wan_interface }}
+WakeOnLan=off
+AutoNegotiation=yes
+Advertise=10baset-half 10baset-full 100baset-half 100baset-full 1000baset-full

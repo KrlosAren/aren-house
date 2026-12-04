@@ -2,251 +2,116 @@
 # Proposito: configurar firewall (ufw) en el gateway y nodos
 #
 # Uso:
-#   ansible-playbook playbooks/firewall.yml                     # todos
+#   ansible-playbook playbooks/firewall.yml --limit gateway --check --diff   # SIEMPRE primero
 #   ansible-playbook playbooks/firewall.yml --limit gateway     # solo gateway
-#   ansible-playbook playbooks/firewall.yml --limit nodes       # solo nodos
+#   ansible-playbook playbooks/firewall.yml --limit nodes       # solo nodos (excluye al gateway)
 #
-# IMPORTANTE: Las reglas de allow se crean ANTES de las políticas deny
-# para evitar bloquear la conexión SSH durante la ejecución.
+# Gateway (pc1, ADR-021): SIN `ufw reset`. Las reglas se declaran una a una (el módulo ufw solo
+# agrega las que falten) y /etc/ufw/before.rules es un template completo (NAT/DNAT/FORWARD de la
+# WAN por cable y de la WAN de respaldo WiFi). Verificado 2026-12-03: --check --diff = 0 cambios.
+# Ojo: este play NO borra reglas que no estén en la lista (ufw no tiene modo "exclusivo");
+# para quitar una: `ufw delete` a mano y sacarla de la lista.
 #
 - name: configurar firewall en gateway
   hosts: gateway
   become: yes
-  pre_tasks:
-    - name: "SEGURO (ADR-021): este play se escribió para rp1 (Raspberry Pi) y aún no se adaptó a pc1"
-      fail:
-        msg: >-
-          El gateway ahora es pc1-node (x86, dos NICs, configurado a mano en la migración).
-          Este play puede pisar su red/firewall/k3s. Revisar el play contra ADR-021 y correr con
-          -e gateway_play_revisado=true solo después de revisarlo.
-      when: not (gateway_play_revisado | default(false) | bool)
-      tags: always
-
 
   vars:
-    lan_network: "10.0.0.0/24"
-    wan_network: "192.168.1.0/24"
     tailscale_network: "100.64.0.0/10"
-    wan_interface: "enxec1ac301530a"
-    lan_interface: "enp2s0"   # pc1-node (ADR-021); en rp1 era eth0
-    gateway_ip: "10.0.0.1"
     k3s_pod_cidr: "10.42.0.0/16"
     k3s_service_cidr: "10.43.0.0/16"
+    # Reglas de entrada (lan_network, wan_*, interfaces: inventory/group_vars/gateway.yml)
+    ufw_reglas_gateway:
+      - {rule: allow, port: "22", proto: tcp, from_ip: "{{ lan_network }}", comment: "SSH LAN"}
+      - {rule: allow, port: "22", proto: tcp, from_ip: "{{ tailscale_network }}", comment: "SSH Tailscale"}
+      - {rule: allow, from_ip: "{{ lan_ip }}", comment: "Todo desde gateway"}
+      - {rule: allow, from_ip: "{{ lan_network }}", comment: "LAN nodos k3s"}
+      - {rule: allow, from_ip: "{{ k3s_pod_cidr }}", comment: "k3s pods CIDR"}
+      - {rule: allow, from_ip: "{{ k3s_service_cidr }}", comment: "k3s services CIDR"}
+      - {rule: allow, from_ip: "{{ tailscale_network }}", comment: "Todo desde Tailscale"}
+      - {rule: allow, port: "9100", proto: tcp, from_ip: "{{ lan_network }}", comment: "node_exporter"}
+      # WAN: solo SSH con rate limit (muchos SSH seguidos → "Connection refused"; usar Tailscale)
+      # y DNS para que la casa resuelva *.k8s.homelab.local. La WiFi de respaldo no recibe nada.
+      - {rule: limit, port: "22", proto: tcp, interface: "{{ wan_interface }}", comment: "SSH desde WAN (rate limit)"}
+      - {rule: allow, port: "53", interface: "{{ wan_interface }}", from_ip: "{{ wan_network }}", comment: "DNS desde la casa (*.k8s.homelab.local)"}
+      - {rule: allow, port: "67", proto: udp, interface: "{{ lan_interface }}", comment: "DHCP en LAN"}
 
   tasks:
-    # ========================================
-    # instalacion
-    # ========================================
     - name: instalar ufw
       apt:
         name: ufw
         state: present
       tags: install
 
-    # ======================================
-    # RESETEAR UFW (evita bloqueos si ya estaba habilitado)
-    # ======================================
-    - name: verificar si ufw existe antes de resetear
-      command: which ufw
-      register: ufw_exists
-      failed_when: false
-      changed_when: false
-      tags: reset
-
-    - name: resetear ufw para evitar bloqueos
-      command: ufw --force reset
-      changed_when: true
-      when: ufw_exists.rc == 0
-      tags: reset
-
-    # ======================================
-    # PRIMERO: reglas de allow
-    # ======================================
-
-    # reglas LAN - permitir todo
-    - name: permitir todo desde LAN
+    # Primero las reglas de allow (con ufw ya activo no se corta la sesión SSH)
+    - name: reglas de entrada del gateway
       ufw:
-        rule: allow
-        interface: "{{ lan_interface }}"
+        rule: "{{ item.rule }}"
         direction: in
-        from_ip: "{{ lan_network }}"
-        comment: "Todo desde LAN"
-      tags: lan
+        interface: "{{ item.interface | default(omit) }}"
+        port: "{{ item.port | default(omit) }}"
+        proto: "{{ item.proto | default(omit) }}"
+        from_ip: "{{ item.from_ip | default(omit) }}"
+        comment: "{{ item.comment }}"
+      loop: "{{ ufw_reglas_gateway }}"
+      loop_control:
+        label: "{{ item.comment }}"
+      tags: reglas
 
-    # reglas DHCP broadcast
-    - name: permitir DHCP broadcast en LAN
+    - name: politicas por defecto (entrada deny, salida allow, routed deny)
       ufw:
-        rule: allow
-        interface: "{{ lan_interface }}"
-        direction: in
-        port: "67:68"
-        proto: udp
-        comment: "DHCP broadcast en LAN"
-      tags: dhcp
-
-    # reglas SSH
-    - name: permitir SSH desde Tailscale
-      ufw:
-        rule: allow
-        port: "22"
-        proto: tcp
-        from_ip: "{{ tailscale_network }}"
-        comment: "SSH desde Tailscale"
-      tags: ssh
-
-    - name: limitar SSH desde WAN (rate limit)
-      ufw:
-        rule: limit
-        port: "22"
-        proto: tcp
-        comment: "SSH desde WAN con rate limit"
-      tags: ssh
-
-    # reglas Tailscale
-    - name: permitir todo desde Tailscale
-      ufw:
-        rule: allow
-        from_ip: "{{ tailscale_network }}"
-        comment: "Todo desde Tailscale VPN"
-      tags: tailscale
-
-    # reglas DNS
-    - name: permitir DNS desde WAN
-      ufw:
-        rule: allow
-        port: "53"
-        from_ip: "{{ wan_network }}"
-        comment: "DNS desde WAN (resolver k8s.homelab.local)"
-      tags: dns
-
-    # reglas http/https
-    - name: permitir HTTP desde cualquier lugar
-      ufw:
-        rule: allow
-        port: "80"
-        proto: tcp
-        comment: "HTTP"
-      tags: web
-
-    - name: permitir HTTPS desde cualquier lugar
-      ufw:
-        rule: allow
-        port: "443"
-        proto: tcp
-        comment: "HTTPS"
-      tags: web
-
-    # reglas k3s
-    - name: permitir todo desde Pods k3s
-      ufw:
-        rule: allow
-        from_ip: "{{ k3s_pod_cidr }}"
-        comment: "Todo desde Pods k3s"
-      tags: k3s
-
-    - name: permitir k3s API desde Tailscale
-      ufw:
-        rule: allow
-        port: "6443"
-        proto: tcp
-        from_ip: "{{ tailscale_network }}"
-        comment: "k3s API desde Tailscale"
-      tags: k3s
-
-    - name: permitir k3s API desde WAN
-      ufw:
-        rule: allow
-        port: "6443"
-        proto: tcp
-        from_ip: "{{ wan_network }}"
-        comment: "k3s API desde WAN"
-      tags: k3s
-
-    - name: permitir todo desde services k3s
-      ufw:
-        rule: allow
-        from_ip: "{{ k3s_service_cidr }}"
-        comment: "Todo desde services CIDR k3s"
-      tags: k3s
-
-    # =======================================
-    # SEGUNDO: Politicas por defecto
-    # =======================================
-    - name: configurar politica por defecto - denegar entrada
-      ufw:
-        direction: incoming
-        policy: deny
+        direction: "{{ item.direction }}"
+        policy: "{{ item.policy }}"
+      loop:
+        - {direction: incoming, policy: deny}
+        - {direction: outgoing, policy: allow}
+        # FORWARD explícito en before.rules; la política de UFW queda en deny
+        - {direction: routed, policy: deny}
       tags: policy
 
-    - name: configurar politica por defecto - permitir salida
-      ufw:
-        direction: outgoing
-        policy: allow
-      tags: policy
+    # ip_forward y send_redirects: roles/gateway_red (99-gateway.conf)
 
-    # ===================================================
-    # forwarding (necesario para NAT)
-    # ===================================================
-    - name: habilitar ip_forward en el kernel
-      sysctl:
-        name: net.ipv4.ip_forward
-        value: '1'
-        state: present
-        sysctl_file: /etc/sysctl.d/99-forwarding.conf
-        reload: yes
-      tags: forward
-
-    - name: habilitar forwarding en ufw
-      lineinfile:
-        path: /etc/default/ufw
-        regexp: "^DEFAULT_FORWARD_POLICY="
-        line: 'DEFAULT_FORWARD_POLICY="ACCEPT"'
-      tags: forward
-      notify: Reload ufw
-
-    # ===================================================
-    # NAT: MASQUERADE + DNAT en /etc/ufw/before.rules
-    # ===================================================
-    - name: NAT - agregar reglas MASQUERADE, DNAT y FORWARD en before.rules
-      blockinfile:
-        path: /etc/ufw/before.rules
-        insertbefore: "^\\*filter"
-        marker: "# {mark} NAT RULES HOMELAB"
-        block: |
-          *nat
-          :PREROUTING ACCEPT [0:0]
-          :POSTROUTING ACCEPT [0:0]
-          # MASQUERADE - LAN sale a internet via WAN
-          -A POSTROUTING -s {{ lan_network }} -o {{ wan_interface }} -j MASQUERADE
-          # DNAT - WAN HTTP/HTTPS -> MetalLB (Traefik k3s)
-          -A PREROUTING -i {{ wan_interface }} -p tcp --dport 80 -j DNAT --to-destination 10.0.0.50:80
-          -A PREROUTING -i {{ wan_interface }} -p tcp --dport 443 -j DNAT --to-destination 10.0.0.50:443
-          COMMIT
-
-          *filter
-          # FORWARD explicito: LAN -> WAN (necesario porque kube-router puede
-          # insertar reglas antes de que UFW DEFAULT_FORWARD_POLICY tenga efecto)
-          -A FORWARD -i {{ lan_interface }} -o {{ wan_interface }} -j ACCEPT
-          -A FORWARD -i {{ wan_interface }} -o {{ lan_interface }} -m state --state RELATED,ESTABLISHED -j ACCEPT
-          COMMIT
-      notify: Reload ufw
+    # Script del handler: `ufw reload` re-aplica *nat con iptables-restore --noflush y DUPLICA
+    # las reglas; este script deja exactamente una copia de cada regla nat de before.rules.
+    - name: script de recarga de ufw sin duplicar NAT
+      copy:
+        dest: /usr/local/sbin/ufw-recargar
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          # Gestionado por Ansible (firewall.yml). ufw reload + una sola copia de cada regla nat.
+          set -e
+          ufw reload
+          sed -n '/^\*nat/,/^COMMIT/p' /etc/ufw/before.rules | grep '^-A ' | sed 's/^-A //' |
+          while read -r regla; do
+            # shellcheck disable=SC2086
+            while iptables -t nat -D $regla 2>/dev/null; do :; done
+            # shellcheck disable=SC2086
+            iptables -t nat -A $regla
+          done
       tags: nat
 
-    # ===================================================
-    # TERCERO: habilitar firewall
-    # ===================================================
+    - name: NAT, DNAT y FORWARD (before.rules)
+      template:
+        src: ufw-before.rules.j2
+        dest: /etc/ufw/before.rules
+        owner: root
+        group: root
+        mode: "0640"
+        backup: true
+      notify: Recargar ufw
+      tags: nat
+
     - name: habilitar ufw
       ufw:
         state: enabled
       tags: enable
 
-    # ===================================================
-    # resumen
-    # ===================================================
     - name: obtener estado del firewall
       command: ufw status verbose
       register: ufw_status
       changed_when: false
+      check_mode: false
       tags: always
 
     - name: mostrar estado del firewall
@@ -255,15 +120,16 @@
       tags: always
 
   handlers:
-    - name: Reload ufw
-      ufw:
-        state: reloaded
+    - name: Recargar ufw
+      command: /usr/local/sbin/ufw-recargar
 
 # =================================================
 # Firewall para nodos
 # =================================================
+# pc1-node está en `nodes` (también es worker) pero es el gateway: excluirlo, o este play le
+# haría `ufw reset` con las reglas de un worker (sin NAT ni SSH por la WAN).
 - name: configurar firewall para nodos
-  hosts: nodes
+  hosts: nodes:!gateway
   become: yes
 
   vars:
@@ -308,7 +174,7 @@
       tags: firewall
 
     # ===================================================
-    # default gateway via rp1 (NAT)
+    # default gateway via 10.0.0.1 (NAT en pc1)
     # ===================================================
     - name: verificar default gateway actual
       command: ip route show default

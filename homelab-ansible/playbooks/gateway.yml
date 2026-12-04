@@ -1,47 +1,37 @@
 ---
-- name: Configure Gateway
+# Playbook : gateway.yml
+# Propósito: configuración base del gateway (pc1-node desde ADR-021): red (netplan LAN + WAN por
+#            cable + WAN de respaldo WiFi, .link, sysctl) y dnsmasq (DNS + DHCP de la LAN).
+#
+# Uso:
+#   ansible-playbook playbooks/gateway.yml --check --diff     # SIEMPRE primero: debe dar 0 cambios
+#   ansible-playbook playbooks/gateway.yml --tags dnsmasq
+#   ansible-playbook playbooks/gateway.yml -e wifi_respaldo_psk=<64 hex>   # gestionar también la WiFi
+#
+# Variables: inventory/group_vars/gateway.yml. Los templates reproducen exactamente la
+# configuración real de pc1 (verificado 2026-12-03 con --check --diff: 0 cambios).
+# Un cambio de netplan se aplica con reversión automática (roles/gateway_red).
+#
+# Ya NO incluye (eran de rp1, no corren en pc1; roles conservados en roles/):
+#   - wireguard: reemplazado por Tailscale (ADR-001)
+#   - nfs: era para el netboot de los nodos (abandonado, ADR-014)
+- name: Configurar el gateway
   hosts: gateway
-  become: yes
+  become: true
+
   pre_tasks:
-    - name: "SEGURO (ADR-021): este play se escribió para rp1 (Raspberry Pi) y aún no se adaptó a pc1"
-      fail:
-        msg: >-
-          El gateway ahora es pc1-node (x86, dos NICs, configurado a mano en la migración).
-          Este play puede pisar su red/firewall/k3s. Revisar el play contra ADR-021 y correr con
-          -e gateway_play_revisado=true solo después de revisarlo.
-      when: not (gateway_play_revisado | default(false) | bool)
+    - name: El gateway debe ser x86 con LAN y WAN (ADR-021)
+      assert:
+        that:
+          - ansible_facts['architecture'] == 'x86_64'
+          - lan_interface in ansible_facts['interfaces']
+        fail_msg: >-
+          Este play describe a pc1-node ({{ lan_interface }} + {{ wan_interface }}). Si el gateway
+          cambió de equipo, revisar inventory/group_vars/gateway.yml antes de correrlo.
       tags: always
 
-
-  vars:
-    # WireGuard perrs
-    wireguard_peers:
-      - name: mac-aren
-        public_key: "yhk7pujehS6ZxKSPNWdWveGweO6/uVj6Z0p81H8nnkg="
-        allowed_ips: "10.0.1.2/32"
-    
-    # PXE boot hosts
-    dnsmasq_hosts:
-      - name: rp2
-        mac: "2c:cf:67:a9:b9:13"
-        ip: "10.0.0.2"
-
-      - name: rp3
-        mac: "2c:cf:67:88:9e:f5"
-        ip: "10.0.0.3"
-
-      - name: switch
-        mac: "ec:75:0c:ff:fc:d6"
-        ip: "10.0.0.5"
-    
-    # NFS nodes (netboot)
-    nfs_nodes:
-      - name: rp2
-        ip: "10.0.0.2"
-      - name: rp3
-        ip: "10.0.0.3"
-
   roles:
-    - wireguard
-    - dnsmasq
-    - nfs
+    - role: gateway_red
+      tags: red
+    - role: dnsmasq
+      tags: dnsmasq

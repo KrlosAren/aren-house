@@ -2,93 +2,72 @@
 # playbook: k3s.yml
 # description: Instala k3s en el cluster.
 #
-# - El server se instala en el gateway (rp1-master)
-# - Los agentes se instalan en los nodos (rp2-node, rp3-node)
+# - El server (control plane) corre en el gateway: pc1-node desde ADR-021 (antes rp1-master)
+# - Los agentes en los nodos (rp1-node, rp2-node, rp3-node). pc1-node también es worker, pero
+#   como server: el play de agentes lo excluye (nodes:!gateway).
 #
-# Uso: ansible-playbook playbooks/k3s.yml
-#
-# Requisitos:
-#   - Tailscale instalado y configurado en el gateway
-#   - Firewall configurado con reglas para Tailscale
+# Uso:
+#   ansible-playbook playbooks/k3s.yml --check --diff
+#   ansible-playbook playbooks/k3s.yml --limit gateway            # solo el server
+#   ansible-playbook playbooks/k3s.yml --limit 'gateway,rp4-node'  # agregar un agent (el
+#                                       play de agentes lee token y versión del server)
 #
 # Notas:
-#   - Todos los nodos arrancan desde SSD local (todo en /)
-#   - k3s usa paths por defecto (/var/lib/rancher/k3s)
-#   - Las reglas de iptables para Tailscale se persisten con netfilter-persistent
+#   - SIN netfilter-persistent: contradice UFW (CLAUDE.md, "Firewall"). Tailscale gestiona sus
+#     propias reglas (cadena ts-forward); no hacen falta reglas FORWARD para tailscale0.
+#   - Estado del server: SQLite en /var/lib/rancher/k3s/server/db (ADR-021).
 
 - name: Instalar y configurar k3s server en el gateway
   hosts: gateway
   become: yes
-  pre_tasks:
-    - name: "SEGURO (ADR-021): este play se escribió para rp1 (Raspberry Pi) y aún no se adaptó a pc1"
-      fail:
-        msg: >-
-          El gateway ahora es pc1-node (x86, dos NICs, configurado a mano en la migración).
-          Este play puede pisar su red/firewall/k3s. Revisar el play contra ADR-021 y correr con
-          -e gateway_play_revisado=true solo después de revisarlo.
-      when: not (gateway_play_revisado | default(false) | bool)
-      tags: always
 
   vars:
+    # Versión fijada a la que corre el cluster (los agentes nunca deben ser más nuevos que el
+    # server). Subirla aquí = actualizar el control plane: hacerlo a propósito, no por accidente.
+    k3s_version: "v1.34.6+k3s1"
     k3s_server_install_path: /usr/local/bin/k3s
-    k3s_version: "" # Dejar vacío para latest, o especificar ej: "v1.28.5+k3s1"
 
   tasks:
-    - name: "PASO 1: Verificar si cgroups ya están configurados"
-      shell: grep -q "cgroup_memory=1" /boot/firmware/cmdline.txt
-      register: cgroup_check
-      failed_when: false
-      changed_when: false
-
-    - name: "PASO 2: Habilitar cgroups de memoria en el kernel"
-      lineinfile:
-        path: /boot/firmware/cmdline.txt
-        backrefs: yes
-        regexp: "^(.*)$"
-        line: '\1 cgroup_memory=1 cgroup_enable=memory'
-      when: cgroup_check.rc != 0
-      notify: Reboot Gateway
-      register: cgroup_config
-
-    - name: "Forzar reinicio si cmdline.txt fue modificado"
-      meta: flush_handlers
-      when: cgroup_config.changed | default(false)
-
-    - name: "PASO 3: Verificar si k3s ya está instalado"
-      stat:
-        path: "{{ k3s_server_install_path }}"
-      register: k3s_installed
-
-    - name: "PASO 4: Crear directorio de config de k3s"
+    # x86 (Ubuntu, cgroup v2): no hace falta tocar cmdline.txt como en las Pi
+    - name: "PASO 1: Directorio de config de k3s"
       file:
         path: /etc/rancher/k3s
         state: directory
         mode: "0755"
-      when: not k3s_installed.stat.exists
 
-    - name: "PASO 5: crear configuracion de k3s server"
-      copy:
-        content: |
-          flannel-iface: eth0
-        mode: "0644"
+    # Cambiarlo reinicia k3s (el control plane se va ~30 s; los pods siguen corriendo)
+    - name: "PASO 2: Configuración del k3s server"
+      template:
+        src: k3s-server-config.yaml.j2
         dest: /etc/rancher/k3s/config.yaml
-      when: not k3s_installed.stat.exists
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      notify: Reiniciar k3s
 
-    - name: "PASO 6: Instalar k3s server"
-      shell: |
-        curl -sfL https://get.k3s.io | sh -s - server \
-          --write-kubeconfig-mode 644 \
-          --disable servicelb \
-          --node-name {{ inventory_hostname }} \
-          --tls-san {{ ansible_host }} \
-          --tls-san {{ lan_ip }}
+    - name: "PASO 3: Instalar k3s server (si no está)"
+      shell: curl -sfL https://get.k3s.io | sh -s - server
       args:
         creates: "{{ k3s_server_install_path }}"
       environment:
-        INSTALL_K3S_VERSION: "{{ k3s_version | default(omit, true) }}"
+        INSTALL_K3S_VERSION: "{{ k3s_version }}"
       register: k3s_install
 
-    - name: "PASO 7: Esperar a que k3s server esté listo"
+    - name: "PASO 4: Versión instalada"
+      command: "{{ k3s_server_install_path }} --version"
+      register: k3s_version_actual
+      changed_when: false
+      check_mode: false
+
+    - name: "PASO 5: Avisar si la versión instalada difiere de la fijada"
+      debug:
+        msg: >-
+          k3s instalado: {{ k3s_version_actual.stdout_lines[0].split()[2] }}, fijado en el playbook:
+          {{ k3s_version }}. Este play no actualiza: hacerlo a propósito (y los agentes después).
+      when: k3s_version_actual.stdout_lines[0].split()[2] != k3s_version
+
+    - name: "PASO 6: Esperar a que k3s server esté listo"
       command: kubectl get nodes
       register: kubectl_result
       until: kubectl_result.rc == 0
@@ -97,61 +76,26 @@
       changed_when: false
       when: k3s_install.changed
 
-    - name: "PASO 8: Asegurar reglas de FORWARD para Tailscale (entrada)"
-      ansible.builtin.iptables:
-        chain: FORWARD
-        in_interface: tailscale0
-        jump: ACCEPT
-        comment: "k3s - Allow incoming traffic from tailscale"
-
-    - name: "PASO 9: Asegurar reglas de FORWARD para Tailscale (salida)"
-      ansible.builtin.iptables:
-        chain: FORWARD
-        out_interface: tailscale0
-        jump: ACCEPT
-        comment: "k3s - Allow outgoing traffic to tailscale"
-
-    - name: "PASO 10: Verificar si netfilter-persistent está instalado"
-      command: which netfilter-persistent
-      register: netfilter_check
-      failed_when: false
-      changed_when: false
-
-    - name: "PASO 11: Instalar iptables-persistent si no existe"
-      apt:
-        name: iptables-persistent
-        state: present
-      when: netfilter_check.rc != 0
-      environment:
-        DEBIAN_FRONTEND: noninteractive
-
-    - name: "PASO 12: Guardar reglas de iptables"
-      shell: netfilter-persistent save
-      changed_when: false
-
   handlers:
-    - name: Reboot Gateway
-      reboot:
-        msg: "Rebooting gateway to apply kernel cgroup settings."
-        connect_timeout: 5
-        reboot_timeout: 300
-        pre_reboot_delay: 0
-        post_reboot_delay: 30
-        test_command: uptime
+    - name: Reiniciar k3s
+      systemd:
+        name: k3s
+        state: restarted
 
 - name: Instalar y configurar k3s agents en los nodos
-  hosts: nodes
+  hosts: nodes:!gateway   # pc1-node es server: este play le pisaría el config.yaml
   become: yes
   serial: 1 # Instalar uno a la vez para evitar problemas de concurrencia
   vars:
-    k3s_server_ip: "{{ hostvars['rp1-master'].lan_ip }}"
+    k3s_server: "{{ groups['gateway'][0] }}"
+    k3s_server_ip: "{{ hostvars[groups['gateway'][0]].lan_ip }}"
 
   tasks:
     - name: "PASO 1: Obtener el token de conexión del k3s server"
       slurp:
         src: /var/lib/rancher/k3s/server/token
       register: k3s_token_raw
-      delegate_to: rp1-master
+      delegate_to: "{{ k3s_server }}"
 
     - name: "Set k3s_token fact"
       set_fact:
@@ -161,7 +105,7 @@
     - name: "PASO 1b: Obtener versión del k3s server"
       command: k3s --version
       register: k3s_server_version_raw
-      delegate_to: rp1-master
+      delegate_to: "{{ k3s_server }}"
       changed_when: false
       check_mode: false
 
@@ -169,8 +113,8 @@
       set_fact:
         k3s_version: "{{ k3s_server_version_raw.stdout_lines[0].split()[2] }}"
 
-    # cmdline.txt solo existe en Raspberry Pi. En x86 (pc1-node) Ubuntu ya usa
-    # cgroup v2 con el controlador de memoria activo.
+    # cmdline.txt solo existe en Raspberry Pi. En x86 Ubuntu ya usa cgroup v2 con el
+    # controlador de memoria activo.
     - name: "PASO 2: Verificar si cgroups ya están configurados"
       shell: grep -q "cgroup_memory=1" /boot/firmware/cmdline.txt
       register: cgroup_check_node
@@ -210,9 +154,11 @@
         - /var/lib/rancher/agent/kube-proxy.kubeconfig
       when: not k3s_agent_installed.stat.exists
 
-    # Nodos con varias interfaces (pc1-node: enp2s0 + WiFi) → fijar la de la LAN,
-    # igual que en el server. Por defecto eth0 (Pi). Override: k3s_flannel_iface en inventario.
+    # Nodos con varias interfaces → fijar la de la LAN, igual que en el server.
+    # Por defecto eth0 (Pi). Override: k3s_flannel_iface en inventario.
+    # Solo al instalar: los agentes existentes (rp2/rp3 sin config.yaml, rp1) no se tocan
     - name: "PASO 5b: Configuración del k3s agent"
+      when: not k3s_agent_installed.stat.exists
       block:
         - name: Crear directorio de config de k3s
           file:
@@ -239,7 +185,7 @@
 
     - name: "PASO 7: Esperar a que el nodo se una al cluster"
       command: kubectl get node {{ inventory_hostname }}
-      delegate_to: rp1-master
+      delegate_to: "{{ k3s_server }}"
       register: node_joined
       until: node_joined.rc == 0
       retries: 30
@@ -307,6 +253,8 @@
         owner: "{{ ansible_user }}"
         group: "{{ ansible_user }}"
         mode: "0600"
+      # En --check el directorio .kube aún no existe (lo crearía la tarea anterior)
+      ignore_errors: "{{ ansible_check_mode }}"
 
     - name: "Verificar acceso con kubectl como usuario normal"
       command: kubectl get nodes
@@ -326,10 +274,13 @@
         src: /etc/rancher/k3s/k3s.yaml
       register: kubeconfig_raw
 
+    # become: false → en la Mac no hay sudo sin contraseña (el play tiene become: yes para leer en pc1)
+    # API por Tailscale: funciona dentro y fuera de casa (192.168.1.89 solo desde "casona")
     - name: "Guardar kubeconfig en Mac con IP correcta"
+      become: false
       local_action:
         module: copy
-        content: "{{ kubeconfig_raw.content | b64decode | replace('127.0.0.1', ansible_host) | replace('default', 'homelab') }}"
+        content: "{{ kubeconfig_raw.content | b64decode | replace('127.0.0.1', k3s_tls_san | last) | replace('default', 'homelab') }}"
         dest: "{{ lookup('env', 'HOME') }}/.kube/config-homelab"
         mode: "0600"
 

@@ -1,36 +1,23 @@
-# Interfaz de red interna
-dnsmasq_interface: eth0
+# Valores por defecto del rol. Los del gateway real (interfaces, IPs, reservas DHCP, host-records)
+# están en inventory/group_vars/gateway.yml.
+dnsmasq_interface: enp2s0
+dnsmasq_wan_interface: enxec1ac301530a
 
-# DNS upstream
 dnsmasq_dns_servers:
   - 1.1.1.1
   - 8.8.8.8
 
-# dominio local
 dnsmasq_domain: homelab.local
+dnsmasq_cache_size: 1000
 
-# red interna
 dnsmasq_network:
-  dns: rp1
   gateway: 10.0.0.1
-  k3s_gateway: 10.0.0.50
   wan_ip: 192.168.1.89
-  netmask: 255.255.255.0
   range_start: 10.0.0.100
   range_end: 10.0.0.200
   lease_time: 24h
 
-# TFTP
-dnsmasq_tftp_root: /srv/tftp
-
-# hosts con ip fija (se definen en el playbook)
+# host-record (nombre → IP, sin DHCP): [{names: [a, a.homelab.local], ip: x}]
+dnsmasq_host_records: []
+# Reservas DHCP: [{mac, name, ip}]
 dnsmasq_hosts: []
-
-
-# Log
-dnsmasq_log_queries: true
-dnsmasq_log_dhcp: true
-dnsmasq_log_file: /var/log/dnsmasq.log
-
-# Interfaz WAN (hacia el modem)
-dnsmasq_wan_interface: enxec1ac301530a

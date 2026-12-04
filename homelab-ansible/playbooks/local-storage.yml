@@ -1,5 +1,5 @@
 - name: Configurar storage local
-  hosts: nodes
+  hosts: nodes:!gateway   # pc1 (gateway) no tiene SSD: usa el LV ubuntu-vg/rancher
   become: yes
 
   vars:

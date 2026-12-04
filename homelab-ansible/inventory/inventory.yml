@@ -26,11 +26,4 @@ all:
           ansible_host: 192.168.1.89   # WAN (adaptador USB); antes 10.0.0.4 vía ProxyJump por rp1
           ansible_user: admin
           ansible_python_interpreter: /usr/bin/python3
-          lan_ip: 10.0.0.1
-          k3s_flannel_iface: enp2s0
-          # Interfaces del gateway (en rp1 eran eth0 / el mismo adaptador USB)
-          lan_interface: enp2s0
-          wan_interface: enxec1ac301530a
-          dnsmasq_interface: enp2s0
-          dnsmasq_wan_interface: enxec1ac301530a
-
+          # Interfaces, IPs, DHCP, WiFi de respaldo y k3s del gateway: inventory/group_vars/gateway.yml

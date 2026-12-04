@@ -1,0 +1,59 @@
+# Variables del gateway (pc1-node desde ADR-021). Fuente única para gateway.yml, firewall.yml
+# (play del gateway) y k3s.yml (play del server). Los templates reproducen EXACTAMENTE la
+# configuración que pc1 tiene hoy: `--check --diff` contra pc1 debe dar 0 cambios.
+
+# ---------------------------------------------------------------- LAN (switch del cluster)
+lan_interface: enp2s0
+lan_mac: "44:8a:5b:5b:0e:4f"
+lan_network: 10.0.0.0/24
+lan_node_ip: 10.0.0.4          # IP propia del nodo (k3s node-ip; Frigate y su PV fijados a pc1-node)
+lan_ip: 10.0.0.1               # gateway/DNS/API de la LAN (heredada de rp1)
+metallb_ingress_ip: 10.0.0.50  # Traefik k3s (LoadBalancer): destino del DNAT :80/:443 desde la WAN
+
+# ---------------------------------------------------------------- WAN principal (cable al módem)
+wan_interface: enxec1ac301530a
+wan_mac: "ec:1a:c3:01:53:0a"   # adaptador USB RTL8153 (30-nov-2026)
+wan_ip: 192.168.1.89           # fija: el módem la tiene reservada para esta MAC
+wan_gateway: 192.168.1.1
+wan_network: 192.168.1.0/24
+
+# ---------------------------------------------------------------- WAN de respaldo (WiFi)
+# Failover por métrica de ruta (ADR-021, adenda 2026-12-03). La PSK (64 hex de wpa_passphrase)
+# NO va en git: sin `wifi_respaldo_psk` definida, el archivo de netplan de la WiFi no se toca.
+#   -e wifi_respaldo_psk=...   o un archivo cifrado con ansible-vault: -e @secretos.yml --ask-vault-pass
+wifi_interface: wlp3s0
+wifi_ssid: LaCasona
+wifi_route_metric: 600
+
+# ---------------------------------------------------------------- Red interna (dnsmasq)
+dnsmasq_interface: "{{ lan_interface }}"
+dnsmasq_wan_interface: "{{ wan_interface }}"
+dnsmasq_network:
+  gateway: "{{ lan_ip }}"
+  wan_ip: "{{ wan_ip }}"
+  range_start: 10.0.0.100
+  range_end: 10.0.0.200
+  lease_time: 24h
+
+dnsmasq_host_records:
+  - {names: [rp1-node, rp1-node.homelab.local, rp1, rp1.homelab.local], ip: 10.0.0.6}
+  - {names: [gateway, gateway.homelab.local], ip: "{{ lan_ip }}"}
+  - {names: [pc1, pc1.homelab.local], ip: "{{ lan_node_ip }}"}
+  - {names: [rp2, rp2.homelab.local], ip: 10.0.0.2}
+  - {names: [rp3, rp3.homelab.local], ip: 10.0.0.3}
+
+# Reservas DHCP (los nodos usan IP fija por netplan; esto es respaldo y para el switch)
+dnsmasq_hosts:
+  - {mac: "2c:cf:67:a9:b9:13", name: rp2, ip: 10.0.0.2}
+  - {mac: "2c:cf:67:88:9e:f5", name: rp3, ip: 10.0.0.3}
+  - {mac: "{{ lan_mac }}", name: pc1, ip: "{{ lan_node_ip }}"}
+  - {mac: "ec:75:0c:ff:fc:d6", name: switch, ip: 10.0.0.5}
+  - {mac: "2c:cf:67:a9:b8:51", name: rp1-node, ip: 10.0.0.6}
+
+# ---------------------------------------------------------------- k3s server
+k3s_flannel_iface: "{{ lan_interface }}"
+k3s_tls_san:
+  - "{{ lan_ip }}"
+  - "{{ lan_node_ip }}"
+  - "{{ wan_ip }}"
+  - 100.107.98.121             # IP de Tailscale (heredada de rp1). Última: el kubeconfig de la Mac la usa

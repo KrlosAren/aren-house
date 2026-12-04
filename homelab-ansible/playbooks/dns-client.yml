@@ -7,7 +7,9 @@
 #   ansible-playbook playbooks/dns-client.yml --limit rp2-node
 #   ansible-playbook playbooks/dns-client.yml --tags verify
 - name: Configurar DNS estático en nodos worker
-  hosts: nodes
+  # El gateway (pc1) es el servidor DNS y usa systemd-resolved (Tailscale lo necesita):
+  # este play lo detendría. Solo workers.
+  hosts: nodes:!gateway
   become: true
 
   tasks:

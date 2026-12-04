@@ -101,7 +101,7 @@ Los pods alcanzan 192.168.1.x vía el MASQUERADE del gateway (pc1). Para ver equ
 
 ### k3s server en pc1 (ADR-021)
 
-`/etc/rancher/k3s/config.yaml` en pc1-node (configurado a mano en la migración, **no** con `k3s.yml`):
+`/etc/rancher/k3s/config.yaml` en pc1-node (template `playbooks/templates/k3s-server-config.yaml.j2`, play del server de `k3s.yml`):
 ```yaml
 node-ip: 10.0.0.4            # nombre de nodo pc1-node: Frigate y su PV están fijados a él
 flannel-iface: enp2s0        # OBLIGATORIO: con WAN + LAN, sin esto Flannel puede elegir la WAN
@@ -129,7 +129,7 @@ Sin `cni0`, cuando CoreDNS cae en pc1 **todo** el DNS externo de los pods hace t
 
 **Sin comodín `*.homelab.local`** (quitado 3-dic-2026): los pods tienen `search … homelab.local` y `ndots:5`, y `address=/.homelab.local/10.0.0.1` respondía `10.0.0.1` a `mosquitto.cameras.svc.cluster.local.homelab.local` o `hc-ping.com.homelab.local` → "Connection refused" (apuntaba al Traefik Docker de rp1, no migrado). Ahora `homelab.local` solo tiene los `host-record` (rp1/rp2/rp3/pc1/gateway) y `*.k8s.homelab.local`. **No volver a poner un comodín en un dominio de `search`.** Limitación conocida: dnsmasq responde NXDOMAIN (no NODATA) al AAAA de `*.k8s.homelab.local` y musl (Alpine) descarta el nombre → desde pods Alpine no resuelve (no se usa: los Ingress son para la casa).
 
-En pc1: `/etc/dnsmasq.conf` (escrito a mano en la migración; DHCP solo con `dhcp-range=enp2s0,...`). Template Ansible: `homelab-ansible/roles/dnsmasq/templates/dnsmasq.conf.j2` (vars `dnsmasq_interface`/`dnsmasq_wan_interface` en el inventario).
+En pc1: `/etc/dnsmasq.conf` generado por `roles/dnsmasq/templates/dnsmasq.conf.j2` (`gateway.yml --tags dnsmasq`); DHCP solo con `dhcp-range=enp2s0,...`. Reservas DHCP y `host-record` en `inventory/group_vars/gateway.yml`.
 
 ### DNS desde Mac (Tailscale)
 
@@ -405,11 +405,15 @@ Frigate --MQTT frigate/reviews--> Mosquitto --> frigate-notify --HTTP + snapshot
 
 Ansible corre desde Mac. El gateway (pc1) por su WAN `192.168.1.89`; rp2/rp3 vía ProxyJump por el gateway.
 
-⚠️ **Playbooks escritos para rp1** (`gateway.yml`, el play del server de `k3s.yml`, el play del gateway de `firewall.yml`) tienen un **seguro** que los detiene: pc1 se configuró a mano en la migración y esos plays podrían pisar su red/firewall/k3s. Adaptarlos (ADR-021) antes de correrlos con `-e gateway_play_revisado=true`.
+**Playbooks del gateway adaptados a pc1** (3-dic-2026): `gateway.yml`, el play del server de `k3s.yml` y el del gateway de `firewall.yml` **reproducen exactamente** la configuración real de pc1 (verificado con `--check --diff`: 0 cambios). Variables en `inventory/group_vars/gateway.yml`. **Siempre `--check --diff` primero**: si muestra cambios que no esperabas, alguien tocó pc1 a mano → actualizar el template, no aplicar a ciegas.
+- `gateway.yml`: roles `gateway_red` (netplan LAN + WAN + WiFi de respaldo, `05-wan.link`, sysctl, driver WiFi; **un cambio de netplan se aplica con reversión automática** y `rescue` que restaura de inmediato) y `dnsmasq` (con `validate: dnsmasq --test`). La WiFi solo se gestiona con `-e wifi_respaldo_psk=<64 hex>` (no está en git).
+- `firewall.yml` (gateway): **sin `ufw reset`**; reglas declaradas una a una (no borra las que sobren) y `before.rules` como template. Handler `/usr/local/sbin/ufw-recargar`: `ufw reload` + una sola copia de cada regla nat.
+- `k3s.yml` (server): `config.yaml` como template, versión fijada (`v1.34.6+k3s1`; no actualiza sola), sin `netfilter-persistent`. Agentes: leen token/versión de `groups['gateway'][0]` y solo escriben `config.yaml` al instalar.
+- pc1 está en `gateway` **y** en `nodes`: los plays de workers que lo pisarían usan `hosts: nodes:!gateway` (firewall, agentes k3s, `dns-client.yml`, `local-storage.yml`).
 
 | Playbook | Función | Target |
 |----------|---------|--------|
-| `gateway.yml` | Config del gateway (dnsmasq, WireGuard, NFS) — **escrito para rp1, con seguro** | gateway |
+| `gateway.yml` | Red del gateway (netplan, WiFi de respaldo, sysctl) + dnsmasq. WireGuard/NFS ya no (roles conservados) | gateway |
 | `common.yml` | Timezone, NTP, paquetes base | all |
 | `firewall.yml` | UFW + NAT rules en before.rules | all |
 | `k3s.yml` | Instalar k3s server y agents | all |
@@ -580,7 +584,7 @@ aren-house/
 - [x] iSCSI desactivado y enmascarado en los 3 nodos
 - [x] rp1 de vuelta como worker `rp1-node` (10.0.0.6): SSD limpiado (sin Tailscale/k3s server/dnsmasq/Docker), cloud-init sin red ni hostname
 - [ ] Migrar o descartar PostgreSQL/Traefik de Docker que vivían en rp1 (n8n apunta a 10.0.0.1:5432)
-- [ ] Adaptar `gateway.yml`, `k3s.yml` (server) y `firewall.yml` (gateway) a pc1 y quitar el seguro (ADR-021)
+- [x] Adaptar `gateway.yml`, `k3s.yml` (server) y `firewall.yml` (gateway) a pc1 y quitar el seguro (ADR-021)
 - [ ] Batería RTC para las Pi + protector de sobretensiones en módem y rack
 - [ ] Adaptador USB-Ethernet de repuesto o NIC PCIe de 2 puertos en pc1
 - [ ] Borrar `/var/lib/rancher/migracion-rp1/` en pc1 cuando ya no haga falta (tiene token de k3s y estado de Tailscale)
@@ -596,7 +600,7 @@ aren-house/
 - [x] Frigate movido a pc1-node con OpenVINO CPU (ADR-019)
 - [ ] Borrar PVC `frigate-data` (rp2) tras unos días de validación de Frigate en pc1-node
 - [ ] Activar VAAPI en Frigate si se detecta sobre el stream principal o se agregan cámaras
-- [ ] Quitar `netfilter-persistent save` del play del server en `k3s.yml` (contradice la regla de UFW)
+- [x] Quitar `netfilter-persistent save` del play del server en `k3s.yml` (contradice la regla de UFW)
 - [ ] Router/AP en modo bridge (Archer C6 o Mercusys MR30G) para red IoT en 10.0.0.x → bloquear internet a la cámara con UFW
 - [ ] Loki (logs centralizados)
 - [ ] Cert-Manager (TLS)

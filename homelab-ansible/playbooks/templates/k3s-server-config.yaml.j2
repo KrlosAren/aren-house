@@ -1,0 +1,11 @@
+{# Gestionado por Ansible (playbooks/k3s.yml, play del server). Reproduce /etc/rancher/k3s/config.yaml de pc1. #}
+# k3s server en pc1-node (control plane migrado desde rp1, ADR-021)
+node-ip: {{ lan_node_ip }}            # IP del nodo (Frigate y su PV están fijados a pc1-node)
+flannel-iface: {{ k3s_flannel_iface }}
+write-kubeconfig-mode: "0644"
+disable:
+  - servicelb                # MetalLB hace los LoadBalancer
+tls-san:                     # los agentes y tu kubeconfig usan estas direcciones
+{% for san in k3s_tls_san %}
+  - {{ san }}
+{% endfor %}

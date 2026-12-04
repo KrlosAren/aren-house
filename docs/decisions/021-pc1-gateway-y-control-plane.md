@@ -55,7 +55,7 @@ Errores de diagnóstico que costaron tiempo (para no repetirlos):
 **Negativas / pendientes**
 - **pc1 es el nuevo punto único de falla** (antes lo era rp1). Su disco es un HDD.
 - Servicios de rp1 que **no se migraron**: PostgreSQL en Docker (lo usaba n8n, no desplegado; `k8s-apps/n8n/02-pg-endpoints.yml` apunta a `10.0.0.1`), Traefik en Docker (servicios legacy `*.homelab.local`), WireGuard, NFS. Sus datos siguen en el SSD de rp1.
-- Playbooks escritos para rp1 (`gateway.yml`, el server de `k3s.yml`, el gateway de `firewall.yml`) tienen un **seguro** que los detiene; hay que adaptarlos a pc1 antes de quitarlo (`-e gateway_play_revisado=true`).
+- ~~Playbooks escritos para rp1 (`gateway.yml`, el server de `k3s.yml`, el gateway de `firewall.yml`) con un **seguro** que los detiene~~ → **adaptados a pc1 y seguro quitado el 2026-12-03** (ver adenda).
 - **El SSD de rp1 tiene la misma identidad de Tailscale**: no arrancar rp1 con ese SSD sin antes borrar `/var/lib/tailscale/` (se pelearían el nodo).
 - rp3 arrancó con la fecha de su último apagado (sin RTC) y chrony con NTS no pudo validar TLS → TLS de k3s fallaba. Se corrigió con `date -s`. **Batería de RTC para las Pi** recomendada.
 - pc1 tiene `/run/systemd/network/zzzz-dracut-default.network` (DHCP en cualquier interfaz nueva): una NIC nueva pide IP sola. En un gateway puede generar conflictos.
@@ -116,3 +116,20 @@ Entre el 28-nov 18 h y el 29-nov 08:47 el enlace WAN (`enx00e04c683da2` → mód
 - dnsmasq **no** escucha en `wlp3s0` (lista `interface=`): nunca sirve DHCP/DNS a la casa por la WiFi.
 - Alerta `WanEnRespaldo` (warning): cable sin enlace > 5 min con la WiFi arriba.
 - Aprendizajes de la aplicación: netplan con backend networkd **no acepta `match:` en `wifis`** (solo nombre de interfaz); `before.rules` (formato `iptables-restore`) **no admite comentarios al final de línea**; cada `ufw reload` **duplica** las reglas de la tabla `nat` (limpiarlas a mano). Todo se aplicó con `systemd-run --on-active=300` de reversión, cancelada tras verificar. Respaldos y scripts en `/root/wifi-respaldo/` (pc1).
+
+## Adenda (2026-12-03): playbooks del gateway adaptados a pc1 (seguro quitado)
+
+`gateway.yml`, el play del server de `k3s.yml` y el del gateway de `firewall.yml` se reescribieron para **reproducir exactamente** la configuración real de pc1: los templates se generaron desde los archivos de pc1, con variables en `inventory/group_vars/gateway.yml`. Prueba: `--check --diff` contra pc1 da 0 cambios en netplan, WiFi, `.link`, sysctl, dnsmasq, `before.rules`, las 11 reglas de UFW y `config.yaml` de k3s. Lo que habrían roto las versiones de rp1:
+
+| Playbook | Daño evitado |
+|---|---|
+| `gateway.yml` (rol dnsmasq) | Reescribía `/etc/netplan/01-network.yaml` con la WAN por DHCP y sin `10.0.0.4`; detenía dnsmasq en cada ejecución; instalaba WireGuard/NFS (no corren en pc1) |
+| `firewall.yml` (gateway) | `ufw --force reset` (restaura `before.rules` de fábrica → sin NAT); segundo bloque `*nat`; abría 80/443/6443 a la WAN |
+| `firewall.yml` (nodos) | pc1 también está en `nodes` → `ufw reset` con reglas de worker |
+| `k3s.yml` (server) | Editaba `/boot/firmware/cmdline.txt` (no existe en x86), `netfilter-persistent save` (contradice UFW) |
+| `k3s.yml` (agentes) | Pisaba el `config.yaml` del server de pc1; dependía de `rp1-master` (agregar un nodo fallaba) |
+| `dns-client.yml` | Detenía `systemd-resolved` en pc1 (Tailscale lo usa) |
+
+- Red: rol nuevo `gateway_red`. Un cambio de netplan se aplica con reversión automática (`systemd-run --on-active`) y `rescue` que restaura de inmediato si falla la validación o la verificación de salida a internet.
+- UFW: handler `/usr/local/sbin/ufw-recargar` (`ufw reload` duplica las reglas nat; el script deja una copia de cada una). Probado: 4 reglas → `ufw reload` 8 → script 4.
+- Limitaciones: el módulo `ufw` no borra reglas que sobren; la PSK de la WiFi no está en git (sin `-e wifi_respaldo_psk` ese archivo no se toca); los roles `wireguard` y `nfs` quedan en el repo sin usarse.

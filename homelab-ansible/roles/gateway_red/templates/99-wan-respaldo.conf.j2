@@ -1,0 +1,9 @@
+{# Gestionado por Ansible (roles/gateway_red, ADR-021). Reproduce el archivo real de pc1. #}
+# Dos interfaces en 192.168.1.0/24 (cable + WiFi de respaldo): cada una responde ARP solo por
+# sus propias IPs y anuncia la IP de la interfaz de salida (evita "ARP flux" con el módem).
+net.ipv4.conf.{{ wan_interface }}.arp_ignore=1
+net.ipv4.conf.{{ wan_interface }}.arp_announce=2
+net.ipv4.conf.{{ wifi_interface }}.arp_ignore=1
+net.ipv4.conf.{{ wifi_interface }}.arp_announce=2
+# No usar rutas de una interfaz sin enlace (refuerzo: networkd ya las retira)
+net.ipv4.conf.all.ignore_routes_with_linkdown=1

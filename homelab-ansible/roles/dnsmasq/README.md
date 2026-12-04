@@ -60,4 +60,4 @@ sudo tail -f /var/log/dnsmasq.log
 
 ## Dependencias
 
-Configura también netplan para que el gateway use dnsmasq como su propio DNS.
+La red (netplan) ya **no** la toca este rol: es del rol `gateway_red` (antes reescribía `/etc/netplan/01-network.yaml` y habría roto pc1). Variables reales del gateway: `inventory/group_vars/gateway.yml`.

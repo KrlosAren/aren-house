@@ -1,0 +1,141 @@
+---
+# Red del gateway (pc1, ADR-021): netplan (LAN + WAN por cable + WAN de respaldo WiFi), .link de la
+# WAN, sysctl y driver WiFi. Un error aquí deja a pc1 inaccesible en remoto, así que cualquier
+# cambio de netplan se aplica con REVERSIÓN AUTOMÁTICA (systemd-run --on-active), que solo se
+# cancela si después de aplicar pc1 sigue respondiendo y sale a internet.
+
+# ----------------------------------------------------------------- respaldo previo
+- name: Directorio de respaldos de red
+  file:
+    path: /root/ansible-red
+    state: directory
+    mode: "0700"
+
+- name: Respaldar la configuración de red actual (antes de cualquier cambio)
+  shell: |
+    set -e
+    d=/root/ansible-red/anterior
+    rm -rf "$d"; mkdir -p "$d/netplan" "$d/network"
+    cp -a /etc/netplan/*.yaml "$d/netplan/" 2>/dev/null || true
+    cp -a /etc/systemd/network/05-wan.link "$d/network/" 2>/dev/null || true
+  changed_when: false
+  check_mode: false
+
+# ----------------------------------------------------------------- netplan
+- name: netplan LAN + WAN por cable
+  template:
+    src: 01-network.yaml.j2
+    dest: /etc/netplan/01-network.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  register: red_netplan_cable
+
+# Solo si se pasa la PSK (no está en git). Sin ella el archivo existente no se toca.
+- name: netplan WAN de respaldo por WiFi
+  template:
+    src: 02-wifi-respaldo.yaml.j2
+    dest: /etc/netplan/02-wifi-respaldo.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  register: red_netplan_wifi
+  when: wifi_respaldo_psk is defined
+  no_log: true   # el diff mostraría la PSK
+
+# ----------------------------------------------------------------- aplicar con reversión
+- name: Aplicar netplan con reversión automática
+  when: red_netplan_cable is changed or red_netplan_wifi is changed
+  block:
+    - name: Validar netplan (netplan generate)
+      command: netplan generate
+      changed_when: false
+
+    - name: Script de reversión (restaura los archivos anteriores y reaplica)
+      copy:
+        dest: /root/ansible-red/revertir.sh
+        mode: "0700"
+        content: |
+          #!/bin/sh
+          rm -f /etc/netplan/*.yaml
+          cp -a /root/ansible-red/anterior/netplan/*.yaml /etc/netplan/
+          netplan apply
+          logger -t ansible-red "REVERTIDO: netplan restaurado desde /root/ansible-red/anterior"
+
+    - name: Programar la reversión
+      command: >-
+        systemd-run --unit=ansible-red-revertir --on-active={{ gateway_red_reversion_segundos }}
+        /root/ansible-red/revertir.sh
+
+    # async/poll 0: netplan apply puede cortar la sesión SSH; se lanza y se vuelve a conectar
+    - name: netplan apply
+      command: netplan apply
+      async: 60
+      poll: 0
+
+    - name: Esperar a que pc1 vuelva a responder
+      wait_for_connection:
+        delay: 10
+        timeout: "{{ gateway_red_reversion_segundos - 60 }}"
+
+    - name: Verificar salida a internet
+      command: ping -c 2 -W 3 {{ item }}
+      loop: "{{ gateway_red_verificar }}"
+      changed_when: false
+
+    - name: Todo bien → cancelar la reversión
+      command: systemctl stop ansible-red-revertir.timer
+
+  # Falló la validación, el apply o la verificación: restaurar YA (no esperar al temporizador)
+  rescue:
+    - name: Restaurar la configuración de red anterior
+      shell: |
+        systemctl stop ansible-red-revertir.timer 2>/dev/null || true
+        rm -f /etc/netplan/*.yaml
+        cp -a /root/ansible-red/anterior/netplan/*.yaml /etc/netplan/
+        netplan apply
+      async: 60
+      poll: 0
+
+    - name: Abortar el play
+      fail:
+        msg: >-
+          Cambio de netplan fallido: se restauró la configuración anterior
+          (/root/ansible-red/anterior). Revisar el template antes de reintentar.
+
+# ----------------------------------------------------------------- .link de la WAN
+# Se aplica al arrancar o al reconectar el adaptador (no se fuerza ahora: renegociar corta la WAN).
+- name: .link de la WAN (nombre fijo + anunciar 1000baseT)
+  template:
+    src: 05-wan.link.j2
+    dest: /etc/systemd/network/05-wan.link
+    owner: root
+    group: root
+    mode: "0644"
+
+# ----------------------------------------------------------------- sysctl y driver
+- name: sysctl del gateway y de la WAN de respaldo
+  template:
+    src: "{{ item }}.j2"
+    dest: "/etc/sysctl.d/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [99-gateway.conf, 99-wan-respaldo.conf]
+  register: red_sysctl
+
+- name: Aplicar sysctl
+  command: sysctl -p /etc/sysctl.d/{{ item.item }}
+  loop: "{{ red_sysctl.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item is changed
+
+# Efecto al recargar el módulo (próximo arranque)
+- name: Driver WiFi sin ahorro de energía (rtl8192ce)
+  template:
+    src: rtl8192ce.conf.j2
+    dest: /etc/modprobe.d/rtl8192ce.conf
+    owner: root
+    group: root
+    mode: "0644"

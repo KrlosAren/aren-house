@@ -1,44 +1,26 @@
 ---
-- name: Install dnsmasq
+# dnsmasq del gateway: DNS (LAN, WAN, Tailscale, cni0) + DHCP solo en la LAN.
+# La red (netplan) NO se toca aquí: es del rol gateway_red (antes este rol reescribía
+# /etc/netplan/01-network.yaml con la WAN por DHCP y sin 10.0.0.4 → habría roto pc1).
+- name: Instalar dnsmasq
   apt:
     name: dnsmasq
     state: present
-    update_cache: yes
 
-- name: Stop dnsmasq for configuration
-  systemd:
-    name: dnsmasq
-    state: stopped
-
-- name: Backup original dnsmasq.conf
-  copy:
-    src: /etc/dnsmasq.conf
-    dest: /etc/dnsmasq.conf.backup
-    remote_src: yes
-    force: no
-
-- name: Create log file
-  file:
-    path: "{{ dnsmasq_log_file }}"
-    state: touch
-    mode: "0644"
-
-- name: Configure dnsmasq
+# validate: si el template genera algo inválido, no se instala (dnsmasq sigue con el anterior)
+- name: Configurar dnsmasq
   template:
     src: dnsmasq.conf.j2
     dest: /etc/dnsmasq.conf
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+    validate: dnsmasq --test -C %s
   notify: Restart dnsmasq
 
-- name: Enable and start dnsmasq
+- name: dnsmasq habilitado y corriendo
   systemd:
     name: dnsmasq
-    enabled: yes
+    enabled: true
     state: started
-
-- name: Configure DNS in netplan
-  template: 
-    src: netplan-dns.yaml.j2
-    dest: /etc/netplan/01-network.yaml
-    mode: "0600"
-  notify: Apply netplan
-

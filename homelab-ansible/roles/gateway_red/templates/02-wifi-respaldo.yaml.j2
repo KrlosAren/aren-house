@@ -1,0 +1,19 @@
+{# Gestionado por Ansible (roles/gateway_red, ADR-021). Reproduce el archivo real de pc1. #}
+# WAN de RESPALDO por WiFi (red {{ wifi_ssid }} del módem). La WAN principal sigue siendo el cable
+# ({{ wan_interface }}, ruta por defecto métrica 0). Si el cable pierde enlace, networkd retira su
+# ruta y el tráfico sale por aquí (métrica {{ wifi_route_metric }}). Ver ADR-021, adenda 2026-12-03.
+# password = PSK de 64 hex (wpa_passphrase), no la clave en texto plano.
+network:
+  version: 2
+  wifis:
+    {{ wifi_interface }}:
+      dhcp4: true
+      dhcp4-overrides:
+        route-metric: {{ wifi_route_metric }}      # siempre peor que el cable
+        use-dns: false         # el DNS lo resuelve dnsmasq local
+        use-hostname: false
+      dhcp6: false
+      accept-ra: false
+      access-points:
+        "{{ wifi_ssid }}":
+          password: "{{ wifi_respaldo_psk }}"

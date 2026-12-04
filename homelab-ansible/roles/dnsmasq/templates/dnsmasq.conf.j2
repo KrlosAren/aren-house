@@ -1,56 +1,33 @@
-# ===========================================
-# dnsmasq - DHCP + TFTP para homelab
-# Managed by Ansible - Do not edit manually
-# ===========================================
-
-# Interfaces - escuchar en LAN, WAN y Tailscale (solo DNS en WAN y Tailscale, DHCP solo en LAN)
+{# Gestionado por Ansible (roles/dnsmasq, ADR-021). Reproduce /etc/dnsmasq.conf de pc1: no editarlo a mano. #}
+# dnsmasq en pc1 (gateway, ADR-021). LAN = {{ dnsmasq_interface }} (DNS + DHCP), WAN = adaptador USB (solo DNS,
+# para que la casa resuelva *.k8s.{{ dnsmasq_domain }}), Tailscale (solo DNS).
 interface={{ dnsmasq_interface }}
 interface={{ dnsmasq_wan_interface }}
 interface=tailscale0
-# cni0: los pods de pc1 (CoreDNS) llegan a 10.0.0.1 por cni0, no por la LAN
 interface=cni0
+
 listen-address=127.0.0.1
 bind-dynamic
 no-dhcp-interface={{ dnsmasq_wan_interface }}
 no-dhcp-interface=tailscale0
 no-dhcp-interface=cni0
-
-# No usar /etc/resolv.conf del sistema
 no-resolv
-
-# DNS upstream
 {% for server in dnsmasq_dns_servers %}
 server={{ server }}
 {% endfor %}
-
-# Dominio local
 domain={{ dnsmasq_domain }}
 local=/{{ dnsmasq_domain }}/
-# Sin comodín *.{{ dnsmasq_domain }}: atrapaba los nombres de búsqueda de los pods
-# (mosquitto.cameras.svc.cluster.local.homelab.local → gateway). Quitado 2026-12-03.
+# address=/.homelab.local/10.0.0.1 -- quitado 2026-12-03: atrapaba los nombres de búsqueda de los pods (x.y.homelab.local)
 address=/.k8s.{{ dnsmasq_domain }}/{{ dnsmasq_network.wan_ip }}
+{% for record in dnsmasq_host_records %}
+host-record={{ record.names | join(',') }},{{ record.ip }}
+{% endfor %}
+cache-size={{ dnsmasq_cache_size }}
 
-# ----- DHCP -----
-dhcp-range={{ dnsmasq_network.range_start }},{{ dnsmasq_network.range_end }},{{ dnsmasq_network.lease_time }}
+# --- DHCP solo en la LAN del cluster (nodos con IP fija por netplan; esto es para el switch y clientes) ---
+dhcp-range={{ dnsmasq_interface }},{{ dnsmasq_network.range_start }},{{ dnsmasq_network.range_end }},{{ dnsmasq_network.lease_time }}
 dhcp-option=option:router,{{ dnsmasq_network.gateway }}
 dhcp-option=option:dns-server,{{ dnsmasq_network.gateway }}
-
-# ----- host record -----
-host-record={{ dnsmasq_network.dns }},{{ dnsmasq_network.dns }}.{{ dnsmasq_domain }},{{ dnsmasq_network.gateway }}
-
-
-# IPs fijas por MAC
 {% for host in dnsmasq_hosts %}
 dhcp-host={{ host.mac }},{{ host.name }},{{ host.ip }},infinite
 {% endfor %}
-
-
-
-# ----- Logging -----
-{% if dnsmasq_log_queries %}
-log-queries
-{% endif %}
-{% if dnsmasq_log_dhcp %}
-log-dhcp
-{% endif %}
-log-facility={{ dnsmasq_log_file }}
