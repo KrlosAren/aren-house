@@ -135,6 +135,33 @@ data:
               summary: "Enlace inestable: {{ $labels.device }} en {{ $labels.node }}"
               description: "{{ $labels.device }} en {{ $labels.node }} cambió de estado {{ $value | printf \"%.0f\" }} veces en 15 min. Revisar cable, puerto del switch/módem o la NIC (ethtool, journalctl -k | grep carrier)."
 
+          # WAN de pc1: cable (enx*, adaptador USB) principal + WiFi wlp3s0 de respaldo (métrica 600).
+          # El failover es automático y silencioso (networkd retira la ruta del cable sin enlace):
+          # esta alerta avisa que el homelab está saliendo por la WiFi (2.4 GHz, más lenta).
+          # enx.* en vez del nombre exacto: sobrevive a un cambio de adaptador.
+          - alert: WanEnRespaldo
+            expr: |
+              node_network_carrier{node="pc1-node", device=~"enx.*"} == 0
+              and on(node) node_network_carrier{node="pc1-node", device="wlp3s0"} == 1
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "WAN por cable caída: pc1 sale por WiFi"
+              description: "{{ $labels.device }} (cable al módem) sin enlace hace más de 5 min; internet, Tailscale y los nodos salen por wlp3s0 (LaCasona). Los Ingress *.k8s.homelab.local no funcionan desde la casa (apuntan a .89). Revisar el cable y el adaptador USB."
+
+          # Speed-down del PHY Realtek: tras una reconexión defectuosa deja de anunciar 1000baseT y
+          # queda en 100 Mb/s aunque el módem ofrezca gigabit. Funciona, pero 10× más lento.
+          # Arreglo: sudo ethtool -s <enx> advertise 0x03f autoneg on (seguro con el respaldo WiFi).
+          - alert: WanVelocidadReducida
+            expr: node_network_speed_bytes{node="pc1-node", device=~"enx.*"} < 125000000 and node_network_carrier{node="pc1-node", device=~"enx.*"} == 1
+            for: 30m
+            labels:
+              severity: info
+            annotations:
+              summary: "WAN de pc1 a {{ $value | humanize }}B/s (esperado 1 Gb/s)"
+              description: "{{ $labels.device }} negoció menos de 1 Gb/s. Probable speed-down del PHY Realtek tras reconectar el cable. Ver anunciados con ethtool; restaurar con: sudo ethtool -s {{ $labels.device }} advertise 0x03f autoneg on"
+
       # ------------------------------------------------------------------ Servicios (systemd)
       - name: servicios
         rules:

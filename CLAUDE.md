@@ -42,6 +42,7 @@ Internet (CGNAT)
  Modem ISP (192.168.1.x/24)
       │
  enxec1ac301530a  ← WAN: adaptador USB Realtek, IP FIJA 192.168.1.89 (netplan)
+ wlp3s0           ← WAN de RESPALDO: WiFi LaCasona, DHCP (.164), métrica 600
       │
  pc1-node  (10.0.0.1 + 10.0.0.4) ← Gateway + k3s control plane + worker (ADR-021)
       │
@@ -71,6 +72,7 @@ Tailscale VPN: 100.x.x.x (mesh, bypasses CGNAT)
 |--------|----|-----|-----|
 | Módem Movistar (MitraStar) | 192.168.1.1 | 44:3b:14:fc:15:c0 | Router ISP, DHCP de la casa |
 | Gateway WAN (pc1) | 192.168.1.89 (fija) | ec:1a:c3:01:53:0a | Adaptador USB RTL8153 `enxec1ac301530a` (nuevo, 30-nov-2026) |
+| Gateway WAN respaldo (pc1) | 192.168.1.164 (DHCP) | 00:25:18:00:0f:df | WiFi PCIe RTL8192CE `wlp3s0` → LaCasona (solo 2.4 GHz) |
 | Cámara Tapo C110 | 192.168.1.162 (reservada en el módem) | 3c:78:95:4c:6b:a4 | WiFi 2.4 "casona", RTSP :554, consumida por go2rtc |
 | Foco WiZ **living** (`ESP25_SHRGB_01`, fw 1.38.0) | 192.168.1.165 (DHCP) | 98:77:d5:23:1f:1e | WiFi "casona", control local UDP :38899 ✅ |
 | Foco WiZ **habitación principal** (`ESP25_SHRGB_01`, fw 1.30.40) | 192.168.1.166 (DHCP) | 98:77:d5:23:3b:66 | WiFi "casona", control local UDP :38899 ✅ |
@@ -87,7 +89,9 @@ Los pods alcanzan 192.168.1.x vía el MASQUERADE del gateway (pc1). Para ver equ
 | Pods | 10.42.0.0/16 | Flannel |
 | Services | 10.43.0.0/16 | ClusterIPs |
 
-**WAN: adaptador USB RTL8153 reemplazado el 30-nov-2026** (el anterior, MAC `00:e0:4c:68:3d:a2`, tuvo ~475 cortes en 24 h). `/etc/systemd/network/05-wan.link` en pc1 fija el nombre (va **antes** del `.link` de netplan: systemd aplica solo el primero que coincide). Al cambiar de adaptador cambian nombre y MAC: actualizar netplan, `/etc/ufw/before.rules`, `user.rules`/`user6.rules`, `/etc/dnsmasq.conf` y ese `.link`, borrar las reglas iptables vivas del nombre viejo (`ufw reload` no limpia nat) y mandar ARP gratuito. Alerta `EnlaceInestable` (`node_network_carrier_changes_total`). El enlace al módem negoció **100 Mb/s** y se cortaba con dos adaptadores, dos cables y dos puertos distintos; el 3-dic-2026, con **otro cable**, negocia **1000 Mb/s** y está estable → la causa era el cable, no el módem. Si vuelve a negociar 100 Mb/s: cambiar el cable primero. **Nunca forzar `speed 1000` en remoto**: el enlace no levantó y pc1 quedó sin WAN 20 h (29-nov).
+**WAN: adaptador USB RTL8153 reemplazado el 30-nov-2026** (el anterior, MAC `00:e0:4c:68:3d:a2`, tuvo ~475 cortes en 24 h). `/etc/systemd/network/05-wan.link` en pc1 fija el nombre (va **antes** del `.link` de netplan: systemd aplica solo el primero que coincide). Al cambiar de adaptador cambian nombre y MAC: actualizar netplan, `/etc/ufw/before.rules`, `user.rules`/`user6.rules`, `/etc/dnsmasq.conf` y ese `.link`, borrar las reglas iptables vivas del nombre viejo (`ufw reload` no limpia nat) y mandar ARP gratuito. Alerta `EnlaceInestable` (`node_network_carrier_changes_total`). **Speed-down del PHY Realtek:** tras una reconexión defectuosa del cable el adaptador deja de anunciar 1000baseT y queda en 100 Mb/s aunque el módem ofrezca gigabit (alerta `WanVelocidadReducida`). Arreglo: `sudo ethtool -s enxec1ac301530a advertise 0x03f autoneg on` (3 s de corte; seguro con el respaldo WiFi). `05-wan.link` tiene `Advertise=` con 1000baset-full para arranque/reconexión del adaptador. **Nunca forzar `speed 1000`** (sin autoneg): el enlace no levantó y pc1 quedó sin WAN 20 h (29-nov).
+
+**WAN de respaldo por WiFi** (3-dic-2026, ADR-021): `wlp3s0` (RTL8192CE, solo 2.4 GHz) conectada a **LaCasona** con DHCP y ruta por defecto de **métrica 600**; el cable tiene métrica 0. Si el cable pierde enlace, networkd retira su ruta y todo sale por la WiFi (< 2 s, probado sin pérdidas); al volver el cable, regresa solo. Solo detecta pérdida de enlace físico. En respaldo: Tailscale y salida de los nodos funcionan; los Ingress desde la casa **no** (apuntan a `.89`). Alerta `WanEnRespaldo`. Archivos en pc1: `/etc/netplan/02-wifi-respaldo.yaml` (PSK hex, permisos 600; **netplan+networkd no acepta `match:` en `wifis`**), `/etc/sysctl.d/99-wan-respaldo.conf` (`arp_ignore`/`arp_announce`, `ignore_routes_with_linkdown`), `/etc/modprobe.d/rtl8192ce.conf` (sin ahorro de energía), MASQUERADE/FORWARD de `wlp3s0` en `before.rules`. dnsmasq **no** escucha en `wlp3s0`. ⚠️ Cada `ufw reload` duplica las reglas de la tabla `nat`: revisar `iptables -t nat -S` y borrar duplicados.
 
 **IP WAN del gateway: `192.168.1.89` fija** en netplan (antes DHCP en rp1). El módem tiene esa IP asociada a la MAC del adaptador. Si se cambia de adaptador o de IP, mandar ARP gratuito (`arping -U -I <wan> -s <ip> <ip>`): el módem y la Mac quedan con la MAC vieja en caché y el tráfico se pierde.
 
@@ -252,7 +256,7 @@ Requisito: el gateway (pc1, identidad heredada de rp1) tiene **`tag:homelab`** (
 | dnsmasq | systemd | DHCP (solo LAN `enp2s0`) + DNS (.homelab.local, .k8s.homelab.local) en LAN, WAN y Tailscale |
 | k3s server | systemd | Kubernetes control plane (pc1 también es worker) |
 | Tailscale | systemd | VPN mesh (`tag:homelab`, IP 100.107.98.121 heredada de rp1) + subnet router 10.0.0.0/24 + 7 Tailscale Services |
-| UFW | systemd | Firewall — NAT/DNAT/FORWARD en /etc/ufw/before.rules (WAN `enxec1ac301530a`, LAN `enp2s0`) |
+| UFW | systemd | Firewall — NAT/DNAT/FORWARD en /etc/ufw/before.rules (WAN `enxec1ac301530a` + respaldo `wlp3s0`, LAN `enp2s0`) |
 
 **No migrados desde rp1** (sus datos siguen en el SSD de rp1): PostgreSQL en Docker (para n8n, no desplegado), Traefik en Docker (servicios legacy `*.homelab.local`), WireGuard, NFS/TFTP.
 
@@ -351,7 +355,7 @@ Frigate --MQTT frigate/reviews--> Mosquitto --> frigate-notify --HTTP + snapshot
 - Targets: apiserver, kubelet, cAdvisor, pods anotados, node-exporter (systemd en los 4 nodos, :9100), blackbox ICMP/SSH, ping a la cámara (job `blackbox-icmp-camara`, cada 10 s, excluido de `ProbeFallido`, para diagnosticar los cortes de WiFi), **Frigate** (`/api/metrics`), Prometheus, Alertmanager.
 - Alertmanager → ntfy self-hosted, topic **`alertas`**, `?template=alertmanager` (plantilla nativa de ntfy). Usuario ntfy `alertmanager` write-only; token en Secret `alertmanager-ntfy` (montado como `credentials_file`). Antes usaba un topic público de ntfy.sh.
 - Grafana secret cifrado con SOPS: `sops -d k8s-apps/monitoring-stack/grafana/secrets/05-grafana-secrets.yml | kubectl apply -f -` (llave age en la ubicación por defecto de sops).
-- **Alertas** (`prometheus/09-prometheus-rules.yml`, 24 reglas en 5 grupos): nodos (caído, CPU, memoria, disco `/` y `/var/lib/rancher` + predicción 24h, temperatura Pi `cpu-thermal` 75/82 °C · x86 `x86_pkg_temp` 85/95 °C, PSI I/O y memoria, NTP, reinicio, enlace inestable), servicios (systemd caído/failed, probes blackbox), kubernetes (CrashLoop >3 reinicios/15m, pod no listo excl. Succeeded, nodo NotReady, PVC >85%), frigate (cámara sin video, frames saltados, inferencia lenta), monitoreo (target caído).
+- **Alertas** (`prometheus/09-prometheus-rules.yml`, 26 reglas en 5 grupos): nodos (caído, CPU, memoria, disco `/` y `/var/lib/rancher` + predicción 24h, temperatura Pi `cpu-thermal` 75/82 °C · x86 `x86_pkg_temp` 85/95 °C, PSI I/O y memoria, NTP, reinicio, enlace inestable, WAN en respaldo WiFi, WAN bajo 1 Gb/s), servicios (systemd caído/failed, probes blackbox), kubernetes (CrashLoop >3 reinicios/15m, pod no listo excl. Succeeded, nodo NotReady, PVC >85%), frigate (cámara sin video, frames saltados, inferencia lenta), monitoreo (target caído).
 - **Dead man's switch:** regla `Watchdog` (`vector(1)`, siempre disparada) → Alertmanager la envía **solo** a Healthchecks.io cada 5 min (nunca a ntfy). Si deja de llegar (corte de luz, gateway (pc1) o rp2 caído, sin internet, Prometheus/Alertmanager rotos), Healthchecks avisa por canal externo. URL de ping (UUID = credencial) en Secret `alertmanager-healthchecks` (no en git), montado junto al token ntfy vía `projected`. **No silenciar ni borrar `Watchdog`.**
 - Ruteo por severidad → prioridad ntfy: `critical` = 5 (repite c/1h), `warning` = 3 (c/4h), `info` = 2 (sin "resolved"). Inhibiciones: NodoSinRespuesta silencia el resto del nodo; TemperaturaCritica silencia TemperaturaAlta.
 - Validar antes de aplicar: `promtool check rules` (en el pod de Prometheus) y `amtool check-config` (en el de Alertmanager). Tras aplicar, esperar sync del ConfigMap y `POST /-/reload` en ambos.

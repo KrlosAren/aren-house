@@ -89,7 +89,30 @@ Entre el 28-nov 18 h y el 29-nov 08:47 el enlace WAN (`enx00e04c683da2` → mód
 
 ## Adenda (2026-12-03): WAN a 1 Gbps y DNS de los pods
 
-- **Causa del flapping: el cable.** Con otro cable entre el módem y el adaptador, la WAN negocia **1000 Mb/s** (antes siempre 100) con 2 cambios de carrier en 38 min (los del arranque). Queda descartado el módem (sospechoso de la adenda del 30-nov): el cable del 29-nov también estaba malo o era de solo 2 pares útiles. El *speed-down* a 100 Mb/s del PHY Realtek era el síntoma de pares 4-5/7-8 dañados. rp1-node volvió Ready (100 Mb/s, 0 errores).
+- Tras cambiar el cable y reconectar todo, la WAN negoció **1000 Mb/s** (antes siempre 100) y quedó estable. rp1-node volvió Ready (100 Mb/s, 0 errores).
 - Con CoreDNS corriendo en pc1, **todo el DNS de los pods hacía timeout** (incluido el Watchdog → `hc-ping.com`): dnsmasq filtra por la interfaz de *entrada* y los pods de pc1 llegan a `10.0.0.1` por `cni0`, no por `enp2s0`. Se agregó `interface=cni0` + `no-dhcp-interface=cni0`.
 - Eso destapó otro fallo: con `search … homelab.local` y `ndots:5`, el comodín `address=/.homelab.local/10.0.0.1` respondía a los nombres de búsqueda (`mosquitto.cameras.svc.cluster.local.homelab.local` → `10.0.0.1`) → `alarma-visual` y `frigate-estado` en CrashLoop ("Connection refused"). Antes quedaba oculto porque esas consultas morían por timeout y el resolver seguía con el nombre real. Se **quitó el comodín** (apuntaba al Traefik Docker de rp1, no migrado); `homelab.local` conserva los `host-record` de los nodos y `*.k8s.homelab.local`.
 - Limitación: dnsmasq responde NXDOMAIN al AAAA de `*.k8s.homelab.local` → los pods con musl (Alpine) no lo resuelven. Sin uso actual.
+
+## Adenda (2026-12-03, noche): WAN de respaldo por WiFi y *speed-down* del PHY
+
+**Corrección de la conclusión "era el cable".** Tras una desconexión manual de 6 h, al reconectar el mismo cable la WAN volvió a negociar **100 Mb/s**: el módem ofrecía `1000baseT/Full`, pero el adaptador **había dejado de anunciarlo**. Es el *speed-down* del PHY Realtek: si el entrenamiento a gigabit falla al conectar (p. ej. un conector que entra en ángulo y los 4 pares no tocan a la vez), baja a 100 y se queda ahí hasta que algo lo reinicie. `ethtool -s enxec1ac301530a advertise 0x03f autoneg on` lo devolvió a 1000 Mb/s (3 s de corte, estable después). Parte del "100 Mb/s con dos adaptadores y dos cables" de las adendas anteriores pudo ser este estado pegado; el flapping de 475 cortes/día sí apuntaba a un problema físico (cable/conectores), y desapareció con el cable nuevo.
+
+- `/etc/systemd/network/05-wan.link` ahora tiene `AutoNegotiation=yes` y `Advertise=… 1000baset-full`: cubre arranque y reconexión del adaptador, **no** la reconexión del cable (para eso, el `ethtool` de arriba). Alerta `WanVelocidadReducida` (info) si queda bajo 1 Gb/s por 30 min.
+
+**WAN de respaldo por WiFi.** pc1 tiene una tarjeta PCIe **Realtek RTL8192CE** (`wlp3s0`, 802.11n, solo 2.4 GHz, driver `rtl8192ce`). Señal desde el rack: **-48/-50 dBm** a la red **LaCasona** del módem (canal 11), tx ~144 Mb/s.
+
+| | Cable (principal) | WiFi (respaldo) |
+|---|---|---|
+| Interfaz | `enxec1ac301530a` | `wlp3s0` → LaCasona |
+| IP | 192.168.1.89 fija | DHCP (192.168.1.164), métrica **600** |
+| Config | `/etc/netplan/01-network.yaml` | `/etc/netplan/02-wifi-respaldo.yaml` (600, PSK hex de `wpa_passphrase`, no la clave) |
+
+- **Failover sin daemon**: al perder carrier, networkd retira la ruta por defecto del cable y queda la de métrica 600. Prueba real (cable desconectado/reconectado): cambio en < 2 s en ambos sentidos, **0 pérdidas** de ping a internet ni del NAT de la LAN; Tailscale pasó a conexión directa por `.164` y volvió a `.89` solo.
+- Solo detecta **pérdida de enlace físico**: con enlace pero sin tráfico (módem colgado) no conmuta.
+- `before.rules`: MASQUERADE `-o wlp3s0` y FORWARD `enp2s0 ↔ wlp3s0`. Sin DNAT por WiFi: los Ingress `*.k8s.homelab.local` apuntan a `.89` y **no funcionan desde la casa en respaldo** (Tailscale Services sí).
+- `/etc/sysctl.d/99-wan-respaldo.conf`: `arp_ignore=1`/`arp_announce=2` en ambas WAN (dos interfaces en la misma subred → evitar *ARP flux*) e `ignore_routes_with_linkdown=1`.
+- `/etc/modprobe.d/rtl8192ce.conf`: `ips=0 fwlps=0 swlps=0` (ahorro de energía del driver `rtlwifi`, causa conocida de cortes) + `iw … power_save off`.
+- dnsmasq **no** escucha en `wlp3s0` (lista `interface=`): nunca sirve DHCP/DNS a la casa por la WiFi.
+- Alerta `WanEnRespaldo` (warning): cable sin enlace > 5 min con la WiFi arriba.
+- Aprendizajes de la aplicación: netplan con backend networkd **no acepta `match:` en `wifis`** (solo nombre de interfaz); `before.rules` (formato `iptables-restore`) **no admite comentarios al final de línea**; cada `ufw reload` **duplica** las reglas de la tabla `nat` (limpiarlas a mano). Todo se aplicó con `systemd-run --on-active=300` de reversión, cancelada tras verificar. Respaldos y scripts en `/root/wifi-respaldo/` (pc1).
