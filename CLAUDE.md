@@ -403,7 +403,7 @@ Frigate --MQTT frigate/reviews--> Mosquitto --> frigate-notify --HTTP + snapshot
 
 ## Ansible
 
-Ansible corre desde Mac. El gateway (pc1) por su WAN `192.168.1.89`; rp2/rp3 vía ProxyJump por el gateway.
+Ansible corre desde Mac **por Tailscale** (dentro y fuera de casa): pc1 en `100.107.98.121` y rp1/rp2/rp3 con ProxyJump por esa misma IP. Todo sale de la variable `gateway_ssh_host` (`inventory/inventory.yml`). Sin Tailscale, desde "casona": `-e gateway_ssh_host=192.168.1.89` (WAN; SSH con rate limit → pocas conexiones seguidas).
 
 **Playbooks del gateway adaptados a pc1** (3-dic-2026): `gateway.yml`, el play del server de `k3s.yml` y el del gateway de `firewall.yml` **reproducen exactamente** la configuración real de pc1 (verificado con `--check --diff`: 0 cambios). Variables en `inventory/group_vars/gateway.yml`. **Siempre `--check --diff` primero**: si muestra cambios que no esperabas, alguien tocó pc1 a mano → actualizar el template, no aplicar a ciegas.
 - `gateway.yml`: roles `gateway_red` (netplan LAN + WAN + WiFi de respaldo, `05-wan.link`, sysctl, driver WiFi; **un cambio de netplan se aplica con reversión automática** y `rescue` que restaura de inmediato) y `dnsmasq` (con `validate: dnsmasq --test`). La WiFi solo se gestiona con `-e wifi_respaldo_psk=<64 hex>` (no está en git).

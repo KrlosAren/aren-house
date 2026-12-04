@@ -1,4 +1,12 @@
 all:
+  vars:
+    ansible_user: admin
+    ansible_python_interpreter: /usr/bin/python3
+    # Cómo llega Ansible al gateway: por Tailscale (funciona dentro y fuera de casa). Los nodos
+    # se alcanzan con ProxyJump por esa misma dirección (no depende de que la Mac acepte la ruta
+    # 10.0.0.0/24 del subnet router).
+    # Sin Tailscale, desde "casona": -e gateway_ssh_host=192.168.1.89 (WAN; SSH con rate limit).
+    gateway_ssh_host: 100.107.98.121
   children:
     gateway:
       # Gateway + control plane = pc1-node desde nov 2026 (ADR-021). rp1-master retirado:
@@ -6,24 +14,16 @@ all:
       hosts:
         pc1-node:
     nodes:
+      vars:
+        ansible_ssh_common_args: "-o ProxyJump=admin@{{ gateway_ssh_host }}"
       hosts:
         rp2-node:
           ansible_host: 10.0.0.2
-          ansible_user: admin
-          ansible_python_interpreter: /usr/bin/python3
-          ansible_ssh_common_args: "-o ProxyJump=admin@192.168.1.89"
         rp3-node:
           ansible_host: 10.0.0.3
-          ansible_user: admin
-          ansible_python_interpreter: /usr/bin/python3
-          ansible_ssh_common_args: "-o ProxyJump=admin@192.168.1.89"
         rp1-node:  # ex rp1-master (gateway hasta ADR-021). eth0 negocia solo 100 Mbps
           ansible_host: 10.0.0.6
-          ansible_user: admin
-          ansible_python_interpreter: /usr/bin/python3
-          ansible_ssh_common_args: "-o ProxyJump=admin@192.168.1.89"
         pc1-node:  # PC x86_64 (i7-4770, HD 4600, 11 GiB, HDD 1 TB) — también es el gateway
-          ansible_host: 192.168.1.89   # WAN (adaptador USB); antes 10.0.0.4 vía ProxyJump por rp1
-          ansible_user: admin
-          ansible_python_interpreter: /usr/bin/python3
+          ansible_host: "{{ gateway_ssh_host }}"
+          ansible_ssh_common_args: ""   # es el destino del salto: conexión directa
           # Interfaces, IPs, DHCP, WiFi de respaldo y k3s del gateway: inventory/group_vars/gateway.yml
